@@ -6,8 +6,10 @@
 //! `ai attach` 还没接上托管层，标签页里跑一个替身：打开终端的焦点上报（`ESC[?1004h`），
 //! 把收到的字节记进文件。终端切到这个标签页时会发 `ESC[I`、切走时发 `ESC[O`，以此判断谁在前台。
 
+mod test_dir;
+
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command as Proc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,6 +17,7 @@ use std::time::{Duration, Instant};
 use huitai::core::SessionId;
 use huitai::opener::{Iterm2Opener, Opener, Outcome, TabHandle, Tabs, Terminal, opener_for};
 use huitai::sources::Command;
+use test_dir::TestDir;
 
 const FOCUS_IN: &[u8] = b"\x1b[I";
 const FOCUS_OUT: &[u8] = b"\x1b[O";
@@ -165,9 +168,8 @@ fn close(handle: &TabHandle) {
     }
 }
 
-/// 测试结束（包括断言失败）时关掉开过的标签页、删临时目录。
+/// 测试结束（包括断言失败）时关掉开过的标签页。
 struct Cleanup {
-    dir: PathBuf,
     handles: Vec<TabHandle>,
 }
 
@@ -176,7 +178,6 @@ impl Drop for Cleanup {
         for h in &self.handles {
             close(h);
         }
-        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -194,10 +195,8 @@ fn open_then_focus_existing_tab() {
     );
     println!("终端：{terminal}");
     let opener: Box<dyn Opener> = opener_for(&terminal, |k| std::env::var(k).ok());
-    let dir = std::env::temp_dir().join(format!("huitai-opener-live-{}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("opener-live");
     let mut cleanup = Cleanup {
-        dir: dir.clone(),
         handles: Vec::new(),
     };
     let mut tabs = Tabs::load(&dir.join("tabs.json")).unwrap();

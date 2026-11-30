@@ -1,23 +1,17 @@
 //! Qwen Code 不再支持（2026-11-23）：不列出、不扫描，但旧数据里的 `"qwen"` 还要解得开——旧守护进程的托管列表、
 //! 被中断记录、`running.json`、账号设置、回收站。样例都是旧版写出来的格式（手写，不含真实数据）。
 
+mod test_dir;
 mod ui_support;
 
 use std::fs;
-use std::path::PathBuf;
 
 use huitai::core::{Account, Config, SessionId, Vendor};
 use huitai::host::{HostedInfo, Response, RunRecord, SpawnSpec, daemon::tab_prefix, interrupt};
 use huitai::sources::{Trash, accounts, sources_for};
 
+use test_dir::TestDir;
 use ui_support::*;
-
-fn temp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("huitai-qwen-retired-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
-    d
-}
 
 /// 旧守护进程（0.1.3、0.1.4）托管着 Qwen 对话时回的 `List` 和 `Interrupted`：整份照解，别的对话不丢。
 #[test]
@@ -57,7 +51,7 @@ fn old_client_spawn_of_qwen_decodes_and_titles() {
 /// 旧守护进程写的 `running.json` 里有 Qwen：那条照读，别的都在。
 #[test]
 fn running_file_with_qwen_loads() {
-    let dir = temp("running");
+    let dir = TestDir::new("running");
     let path = interrupt::running_path(&dir);
     fs::write(
         &path,
@@ -69,13 +63,12 @@ fn running_file_with_qwen_loads() {
     assert_eq!(got.len(), 2);
     let q: &RunRecord = &got[&SessionId::from("q1")];
     assert_eq!(q.vendor, Vendor::Qwen);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// 设置里手动加过 Qwen 账号：配置照读，但不认成账号、不建来源（不扫描）。
 #[test]
 fn qwen_account_setting_loads_but_is_not_scanned() {
-    let dir = temp("config");
+    let dir = TestDir::new("config");
     let home = dir.join("h");
     fs::create_dir_all(home.join(".qwen/projects")).unwrap();
     fs::create_dir_all(home.join(".qwen-work/projects")).unwrap();
@@ -96,13 +89,12 @@ fn qwen_account_setting_loads_but_is_not_scanned() {
     // 直接给一个 Qwen 账号也不建来源。
     let q = Account::new(Vendor::Qwen, "默认", home.join(".qwen"), &home);
     assert!(sources_for(&[q], Trash::new(dir.join("trash"))).is_empty());
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// 回收站里旧版删进来的 Qwen 对话：列得出来，能放回。
 #[test]
 fn trashed_qwen_session_lists_and_restores() {
-    let dir = temp("trash");
+    let dir = TestDir::new("trash");
     let file = dir.join("qwen/projects/-p-shop/chats/q1.jsonl");
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, "{}\n").unwrap();
@@ -115,7 +107,6 @@ fn trashed_qwen_session_lists_and_restores() {
     assert_eq!(listed[0].vendor, Vendor::Qwen);
     trash.restore(&listed[0]).unwrap();
     assert!(file.is_file());
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// 界面只有八家；Qwen 的值落进来（旧守护进程报来的托管、旧缓存）也不显示、不越界。

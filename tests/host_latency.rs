@@ -4,6 +4,7 @@
 //! 各测 1 字节往返，差值就是托管层带来的延迟。
 
 mod host_support;
+mod test_dir;
 
 use std::io::{Read, Write};
 use std::path::Path;

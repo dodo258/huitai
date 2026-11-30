@@ -1,6 +1,7 @@
 //! 会话台自己的标注：改名、置顶、归档写进数据目录的 annotations.json，重开还在；从不写厂商文件。
 
 mod index_common;
+mod test_dir;
 
 use std::fs;
 use std::path::Path;

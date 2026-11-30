@@ -1,5 +1,6 @@
 //! 会话台的键鼠行为：方案「界面」节的单键操作和鼠标（单击选中、双击打开、滚轮）。
 
+mod test_dir;
 mod ui_support;
 
 use std::time::{Duration, Instant};
@@ -11,6 +12,7 @@ use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
+use test_dir::TestDir;
 use ui_support::*;
 
 fn selected_id(app: &huitai::ui::App) -> Option<String> {
@@ -137,7 +139,7 @@ fn new_elsewhere_asks_for_a_directory() {
         vec![Effect::ScanProjectsRoot("/Users/demo/projects".into())]
     );
     assert!(matches!(&app.prompt, Some(Prompt::NewDir { picker, .. }) if picker.text.is_empty()));
-    let tmp = std::env::temp_dir();
+    let tmp = TestDir::new("new-elsewhere");
     for c in tmp.to_string_lossy().chars() {
         press(&mut app, c);
     }
@@ -147,7 +149,7 @@ fn new_elsewhere_asks_for_a_directory() {
                 vendor: Vendor::Pi,
                 cwd,
             },
-        ] => assert_eq!(cwd, &tmp),
+        ] => assert_eq!(**cwd, *tmp),
         other => panic!("{other:?}"),
     }
     // 不存在的目录先问要不要新建。

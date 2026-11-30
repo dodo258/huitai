@@ -2,13 +2,15 @@
 //! 样例覆盖正常、缺字段、坏行、空文件、归档、子代理、库坏了、没有库。
 
 mod sources_common;
+mod test_dir;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use huitai::core::{Session, Vendor};
 use huitai::sources::{CodexSource, FoldGroup, Role, Source, Trash, fold_group};
-use sources_common::{at, build_db, copy_tree, fixture, temp_dir};
+use sources_common::{at, build_db, copy_tree, fixture};
+use test_dir::TestDir;
 
 const DB_THREAD: &str = "cccccccc-0000-4000-8000-000000000003";
 const ROLLOUT_ONLY: &str = "bbbbbbbb-0000-4000-8000-000000000002";
@@ -17,9 +19,8 @@ const DB_NO_FILE: &str = "ffffffff-0000-4000-8000-000000000006";
 const BAD_LINES: &str = "99999999-0000-4000-8000-000000000009";
 
 /// 复制 fixtures 到临时目录；`with_db` 时按 SQL 样例建状态库和正文库。
-fn setup(name: &str, with_db: bool) -> (PathBuf, CodexSource) {
-    let base = temp_dir(name);
-    let root = base.join("codex");
+fn setup(name: &str, with_db: bool) -> (TestDir, CodexSource) {
+    let root = TestDir::new(name).at("codex");
     copy_tree(&fixture("codex/sessions"), &root.join("sessions"));
     fs::copy(
         fixture("codex/session_index.jsonl"),
@@ -38,7 +39,7 @@ fn setup(name: &str, with_db: bool) -> (PathBuf, CodexSource) {
         // 更旧编号的库应被忽略。
         fs::write(root.join("state_4.sqlite"), b"old").unwrap();
     }
-    let src = CodexSource::new(&root, Trash::new(base.join("trash")));
+    let src = CodexSource::new(&*root, Trash::new(root.with_file_name("trash")));
     (root, src)
 }
 
@@ -58,7 +59,7 @@ fn ids(sessions: &[Session]) -> Vec<&str> {
 
 #[test]
 fn scan_merges_db_and_rollouts() {
-    let (_, src) = setup("codex-scan", true);
+    let (_base, src) = setup("codex-scan", true);
     let scan = src.scan();
     assert!(scan.problems.is_empty(), "{:?}", scan.problems);
     // 归档的、子代理的（库里和 rollout 里各一个）、空文件不列；库里有的 rollout 不重复。
@@ -71,7 +72,7 @@ fn scan_merges_db_and_rollouts() {
 
 #[test]
 fn db_thread_metadata() {
-    let (_, src) = setup("codex-db", true);
+    let (_base, src) = setup("codex-db", true);
     let sessions = src.scan().sessions;
     let c = by_id(&sessions, DB_THREAD);
     assert_eq!(
@@ -107,7 +108,7 @@ fn db_thread_metadata() {
 
 #[test]
 fn rollout_only_sessions() {
-    let (_, src) = setup("codex-rollout", true);
+    let (_base, src) = setup("codex-rollout", true);
     let sessions = src.scan().sessions;
     let b = by_id(&sessions, ROLLOUT_ONLY);
     assert_eq!(
@@ -139,7 +140,7 @@ fn rollout_only_sessions() {
 
 #[test]
 fn preview_from_rollout_or_history_db() {
-    let (_, src) = setup("codex-preview", true);
+    let (_base, src) = setup("codex-preview", true);
     let sessions = src.scan().sessions;
     // rollout 还在：从文件尾读。
     let c = by_id(&sessions, DB_THREAD);
@@ -176,7 +177,7 @@ fn preview_from_rollout_or_history_db() {
 
 #[test]
 fn exact_counts() {
-    let (_, src) = setup("codex-count", true);
+    let (_base, src) = setup("codex-count", true);
     let sessions = src.scan().sessions;
     assert_eq!(
         src.count_messages(&by_id(&sessions, ROLLOUT_ONLY)).unwrap(),
@@ -194,7 +195,7 @@ fn exact_counts() {
 
 #[test]
 fn trash_only_hides_and_restore_unhides() {
-    let (_, src) = setup("codex-trash", true);
+    let (_base, src) = setup("codex-trash", true);
     let sessions = src.scan().sessions;
     for id in [DB_THREAD, ROLLOUT_ONLY] {
         let s = by_id(&sessions, id);
@@ -209,7 +210,7 @@ fn trash_only_hides_and_restore_unhides() {
 
 #[test]
 fn without_db_uses_rollouts_and_index_names() {
-    let (_, src) = setup("codex-nodb", false);
+    let (_base, src) = setup("codex-nodb", false);
     let scan = src.scan();
     assert!(scan.problems.is_empty(), "{:?}", scan.problems);
     assert_eq!(
@@ -234,7 +235,7 @@ fn broken_db_is_reported_and_rollouts_still_listed() {
 
 #[test]
 fn commands() {
-    let (_, src) = setup("codex-cmd", true);
+    let (_base, src) = setup("codex-cmd", true);
     let c = by_id(&src.scan().sessions, DB_THREAD);
     assert_eq!(
         src.resume_cmd(&c).shell_line(),
@@ -246,7 +247,7 @@ fn commands() {
 
 #[test]
 fn resume_with_message() {
-    let (_, src) = setup("codex-cmd-msg", true);
+    let (_base, src) = setup("codex-cmd-msg", true);
     let c = by_id(&src.scan().sessions, DB_THREAD);
     let cmd = src.resume_with_message_cmd(&c, "继续上次没做完的事");
     assert_eq!(cmd.program, "codex");
@@ -260,10 +261,8 @@ fn resume_with_message() {
 
 #[test]
 fn missing_root_is_empty() {
-    let src = CodexSource::new(
-        temp_dir("codex-none").join("nope"),
-        Trash::new(temp_dir("codex-none-t")),
-    );
+    let base = TestDir::new("codex-none");
+    let src = CodexSource::new(base.join("nope"), Trash::new(base.join("trash")));
     let scan = src.scan();
     assert!(scan.sessions.is_empty() && scan.problems.is_empty());
 }

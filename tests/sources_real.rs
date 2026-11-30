@@ -1,17 +1,21 @@
 //! 本机实测：扫描真实的三家目录，只打印条数、耗时、折叠组和问题数，不打印任何对话内容。
 //! 默认不跑：`cargo test --release --test sources_real -- --ignored --nocapture`。
 
+mod test_dir;
+
 use std::path::PathBuf;
 use std::time::Instant;
 
 use huitai::sources::{FoldGroup, Trash, default_sources, fold_group};
+use test_dir::TestDir;
 
 #[test]
 #[ignore = "读本机真实会话目录，手动跑"]
 fn scan_real_dirs() {
     let home = PathBuf::from(std::env::var_os("HOME").expect("需要 HOME"));
     // 回收站放临时目录：实测不碰真实回收站。
-    let trash = Trash::new(std::env::temp_dir().join("huitai-real-scan-trash"));
+    let trash_dir = TestDir::new("real-scan-trash");
+    let trash = Trash::new(&*trash_dir);
     let all = Instant::now();
     for src in default_sources(&home, trash) {
         let t = Instant::now();
@@ -53,7 +57,8 @@ fn scan_real_dirs() {
 #[ignore = "读本机真实会话目录，手动跑"]
 fn transcript_of_largest_real_session() {
     let home = PathBuf::from(std::env::var_os("HOME").expect("需要 HOME"));
-    let trash = Trash::new(std::env::temp_dir().join("huitai-real-transcript-trash"));
+    let trash_dir = TestDir::new("real-transcript-trash");
+    let trash = Trash::new(&*trash_dir);
     for src in default_sources(&home, trash) {
         let scan = src.scan();
         let size = |s: &huitai::core::Session| std::fs::metadata(&s.path).map_or(0, |m| m.len());

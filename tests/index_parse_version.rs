@@ -2,6 +2,7 @@
 //! 还没记解析版本的旧缓存补列后同样重读；同时开着旧版 `ai` 时，旧版不重读、不覆盖新版读的结果。
 
 mod index_common;
+mod test_dir;
 
 use std::fs;
 use std::path::{Path, PathBuf};

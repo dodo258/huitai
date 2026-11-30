@@ -747,6 +747,7 @@ fn reset_secs(v: &Value) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
     use serde_json::json;
 
     #[test]
@@ -764,7 +765,7 @@ mod tests {
     /// 旧版写的缓存里有这一版不认识的 provider（智谱 GLM 不再支持）：跳过那几条，别的照用，不整份作废。
     #[test]
     fn cache_skips_entries_this_version_does_not_know() {
-        let dir = std::env::temp_dir().join(format!("huitai-balance-cache-{}", std::process::id()));
+        let dir = TestDir::new("balance-cache").at("data");
         let path = dir.join("balance.json");
         let mut cache = Cache::default();
         cache.entries.insert(
@@ -782,7 +783,6 @@ mod tests {
         doc["entries"]["env:GLM_API_KEY#2"] = json!({"provider": "glm_intl", "at": 8, "result": {"Ok": {"value": "no_plan", "at": {"secs_since_epoch": 8, "nanos_since_epoch": 0}}}});
         fs::write(&path, doc.to_string()).unwrap();
         let loaded = Cache::load(&path);
-        let _ = fs::remove_dir_all(&dir);
         assert_eq!(loaded.entries.len(), 1, "{:?}", loaded.entries);
         assert_eq!(
             loaded.entries["env:DEEPSEEK_API_KEY#1"].provider,

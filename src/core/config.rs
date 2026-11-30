@@ -342,16 +342,11 @@ fn with_path(e: io::Error, path: &Path) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = env::temp_dir().join(format!("huitai-test-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        dir
-    }
+    use crate::test_dir::TestDir;
 
     #[test]
     fn missing_file_gives_default() {
-        let dir = temp_dir("missing");
+        let dir = TestDir::new("missing").at("data");
         assert_eq!(
             Config::load(&dir.join("config.json")).unwrap(),
             Config::default()
@@ -360,7 +355,7 @@ mod tests {
 
     #[test]
     fn save_then_load_round_trips() {
-        let dir = temp_dir("roundtrip");
+        let dir = TestDir::new("roundtrip").at("data");
         let path = dir.join("nested/config.json");
         let cfg = Config {
             preferred_terminal: Some("kaku".to_owned()),
@@ -385,12 +380,11 @@ mod tests {
         };
         cfg.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), cfg);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn partial_file_fills_defaults() {
-        let dir = temp_dir("partial");
+        let dir = TestDir::new("partial").at("data");
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.json");
         fs::write(&path, r#"{"trash_days": 3}"#).unwrap();
@@ -410,7 +404,6 @@ mod tests {
             BackKey::CtrlBackslash,
             "旧配置没有这一项时用 ⌃\\"
         );
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -444,14 +437,13 @@ mod tests {
 
     #[test]
     fn malformed_file_is_an_error_naming_the_path() {
-        let dir = temp_dir("malformed");
+        let dir = TestDir::new("malformed").at("data");
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.json");
         fs::write(&path, "{not json").unwrap();
         let err = Config::load(&path).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidData);
         assert!(err.to_string().contains("config.json"));
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     fn work() -> AccountSetting {
@@ -474,7 +466,7 @@ mod tests {
     /// 读出来就没有了，accounts.json 也跟着删。以前只往 accounts.json 里加、不删。
     #[test]
     fn accounts_removed_in_config_json_are_removed() {
-        let dir = temp_dir("remove-in-config");
+        let dir = TestDir::new("remove-in-config").at("data");
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.json");
         fs::write(
@@ -502,14 +494,13 @@ mod tests {
         let text = fs::read_to_string(dir.join(ACCOUNTS_FILE)).unwrap();
         assert!(!text.contains("codex-work"), "{text}");
         assert_eq!(Config::load(&path).unwrap().accounts, []);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// 0.1.3 存设置（改了一项设置、丢掉 accounts）：账号留着，新版再存设置时把 accounts 那一项写回 config.json，
     /// 用户还能在那里删。
     #[test]
     fn old_version_dropping_the_key_keeps_accounts_and_save_writes_it_back() {
-        let dir = temp_dir("v013-drop");
+        let dir = TestDir::new("v013-drop").at("data");
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.json");
         fs::write(
@@ -538,13 +529,12 @@ mod tests {
         v.as_object_mut().unwrap().remove("accounts");
         fs::write(&path, v.to_string()).unwrap();
         assert_eq!(Config::load(&path).unwrap().accounts, []);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// 不是从 config.json 来的账号（accounts.json 里本来就有的），config.json 里删东西不影响它。
     #[test]
     fn accounts_not_from_config_json_stay() {
-        let dir = temp_dir("not-from-config");
+        let dir = TestDir::new("not-from-config").at("data");
         let path = dir.join("config.json");
         Config {
             accounts: vec![work()],
@@ -560,7 +550,6 @@ mod tests {
         assert_eq!(Config::load(&path).unwrap().accounts, [work(), other()]);
         fs::write(&path, r#"{"accounts": []}"#).unwrap();
         assert_eq!(Config::load(&path).unwrap().accounts, [work()]);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

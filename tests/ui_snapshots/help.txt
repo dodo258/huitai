@@ -1,4 +1,4 @@
-  会话台  ◐3 在跑  ◆3 待处理   ✻ Claude │ ◎ │ π │ ☤ │ K │ ✦ │ ⌬ │ A       额度  5 小时 ━━━━━━━━ 23%   7 天 ━━━━━━━━ 41%
+  会话台  ◐3 在跑  ◆3 待处理   ✻ Claude │ Codex │ pi │ Hermes │ Kimi │ Gemini │ OpenCode │ Antigravity  额度 5 小时 23%
     项目
   ▾ 置顶                全部按键                                  更多技巧见 README · 任意键关闭
       周报模板和每周复                                                                              应

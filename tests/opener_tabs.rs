@@ -1,5 +1,7 @@
 //! opener：同一对话已开时聚焦、记录开着的对话、恢复上次所有标签。用假终端，不碰真终端。
 
+mod test_dir;
+
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fs;
@@ -9,6 +11,7 @@ use std::path::{Path, PathBuf};
 use huitai::core::SessionId;
 use huitai::opener::{InlineOpener, Opened, Opener, Outcome, TabHandle, Tabs, attach_command};
 use huitai::sources::Command;
+use test_dir::TestDir;
 
 /// 假终端：记下开过的命令和聚焦过的标签页；`alive` 是还开着的终端 id。
 #[derive(Default)]
@@ -53,12 +56,6 @@ impl Opener for FakeTerminal {
 
 const T: &str = "✻ huitai · 修 \"引号\"";
 
-fn temp_dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("huitai-opener-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&d);
-    d
-}
-
 fn cmd(id: &str) -> Command {
     attach_command(
         Path::new("/bin/ai"),
@@ -69,7 +66,7 @@ fn cmd(id: &str) -> Command {
 
 #[test]
 fn second_open_of_same_session_focuses_existing_tab() {
-    let dir = temp_dir("focus");
+    let dir = TestDir::new("focus").at("data");
     let mut tabs = Tabs::load(&dir.join("tabs.json")).unwrap();
     let term = FakeTerminal::default();
     let s1 = SessionId::from("s1");
@@ -92,12 +89,11 @@ fn second_open_of_same_session_focuses_existing_tab() {
         Outcome::Opened
     );
     assert_eq!(term.opened.borrow().len(), 2);
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn closed_tab_is_reopened_and_record_updated() {
-    let dir = temp_dir("reopen");
+    let dir = TestDir::new("reopen").at("data");
     let path = dir.join("tabs.json");
     let mut tabs = Tabs::load(&path).unwrap();
     let term = FakeTerminal::default();
@@ -122,12 +118,11 @@ fn closed_tab_is_reopened_and_record_updated() {
             terminal_id: "term-2".to_owned()
         }
     );
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn handle_from_other_terminal_opens_new_tab() {
-    let dir = temp_dir("switch");
+    let dir = TestDir::new("switch").at("data");
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("tabs.json");
     // 上次在 Kaku 里开的，这次在 Ghostty（假终端）里打开。
@@ -150,12 +145,11 @@ fn handle_from_other_terminal_opens_new_tab() {
     ));
     // 旧版记录没有 title 字段也能读；重开后记下新标题。
     assert_eq!(Tabs::load(&path).unwrap().records()[&s1].title, T);
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn restore_all_reopens_closed_and_focuses_open_ones() {
-    let dir = temp_dir("restore");
+    let dir = TestDir::new("restore").at("data");
     let path = dir.join("tabs.json");
     let term = FakeTerminal::default();
     {
@@ -189,12 +183,11 @@ fn restore_all_reopens_closed_and_focuses_open_ones() {
     assert_eq!(reopened.len(), 5);
     assert_eq!(reopened[3].args, ["attach", "a"]);
     assert_eq!(reopened[4].cwd, PathBuf::from("/tmp/proj"));
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn forget_removes_session_from_restore_list() {
-    let dir = temp_dir("forget");
+    let dir = TestDir::new("forget").at("data");
     let path = dir.join("tabs.json");
     let term = FakeTerminal::default();
     let mut tabs = Tabs::load(&path).unwrap();
@@ -203,12 +196,11 @@ fn forget_removes_session_from_restore_list() {
     tabs.forget(&s1).unwrap();
     tabs.forget(&SessionId::from("never-opened")).unwrap();
     assert!(Tabs::load(&path).unwrap().records().is_empty());
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn failed_open_is_reported_and_not_recorded() {
-    let dir = temp_dir("fail");
+    let dir = TestDir::new("fail").at("data");
     let path = dir.join("tabs.json");
     let term = FakeTerminal {
         fail_open: true,
@@ -225,13 +217,13 @@ fn failed_open_is_reported_and_not_recorded() {
 
 #[test]
 fn inline_runs_in_current_window_and_is_not_recorded() {
-    let dir = temp_dir("inline");
+    let dir = TestDir::new("inline").at("data");
     fs::create_dir_all(&dir).unwrap();
     let marker = dir.join("ran");
     let run = Command {
         program: "/usr/bin/touch".to_owned(),
         args: vec!["ran".to_owned()],
-        cwd: dir.clone(),
+        cwd: dir.to_path_buf(),
     };
     let mut tabs = Tabs::load(&dir.join("tabs.json")).unwrap();
     let s1 = SessionId::from("s1");
@@ -245,29 +237,27 @@ fn inline_runs_in_current_window_and_is_not_recorded() {
     let fail = Command {
         program: "/usr/bin/false".to_owned(),
         args: vec![],
-        cwd: dir.clone(),
+        cwd: dir.to_path_buf(),
     };
     assert!(tabs.open_or_focus(&InlineOpener, &s1, &fail, T).is_err());
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn malformed_record_file_is_an_error_naming_the_path() {
-    let dir = temp_dir("malformed");
+    let dir = TestDir::new("malformed").at("data");
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("tabs.json");
     fs::write(&path, "{oops").unwrap();
     let err = Tabs::load(&path).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     assert!(err.to_string().contains("tabs.json"));
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// 审计第 10 条：两个会话台各自读了记录、先后开标签页，后存的不能把先存的那条整份盖掉；
 /// 写用独占的临时文件，不留下 `tabs.json.tmp*`。
 #[test]
 fn two_boards_saving_tabs_keep_each_others_records() {
-    let dir = temp_dir("two-boards");
+    let dir = TestDir::new("two-boards").at("data");
     let path = dir.join("tabs.json");
     let term = FakeTerminal::default();
     let mut a = Tabs::load(&path).unwrap();
@@ -287,13 +277,12 @@ fn two_boards_saving_tabs_keep_each_others_records() {
         .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// 几个写入方同时存（模拟两个会话台同时开标签页）：每次都存得下，文件始终读得懂。
 #[test]
 fn concurrent_saves_never_leave_a_broken_file() {
-    let dir = temp_dir("concurrent");
+    let dir = TestDir::new("concurrent").at("data");
     let path = dir.join("tabs.json");
     let threads: Vec<_> = (0..8)
         .map(|n| {
@@ -313,5 +302,4 @@ fn concurrent_saves_never_leave_a_broken_file() {
         t.join().unwrap();
     }
     assert!(!Tabs::load(&path).unwrap().records().is_empty());
-    fs::remove_dir_all(&dir).unwrap();
 }

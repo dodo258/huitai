@@ -2,6 +2,7 @@
 //! 内容变了重建、对话没了不再命中；只在当前那一家里搜，或各家一起搜（`search_all`）。
 
 mod index_common;
+mod test_dir;
 
 use std::fs;
 

@@ -2,6 +2,8 @@
 //! 内存用进程峰值（ru_maxrss）前后对比，所以这个文件只放这几个测试，别的测试不要加进来。
 //! 实测耗时：`cargo test --release --test sources_large -- --ignored --nocapture --test-threads=1`。
 
+mod test_dir;
+
 use std::fs::{self, File};
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::PathBuf;
@@ -9,15 +11,9 @@ use std::time::Instant;
 
 use huitai::sources::{ClaudeSource, Source, Trash};
 use serde_json::json;
+use test_dir::TestDir;
 
 const MB: u64 = 1024 * 1024;
-
-fn temp_dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("huitai-large-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
-    d
-}
 
 /// 进程到目前为止的内存峰值（字节；macOS 的 ru_maxrss 单位是字节）。
 fn peak_rss() -> u64 {
@@ -43,8 +39,8 @@ fn assistant(text: &str) -> String {
     .to_string()
 }
 
-fn setup(name: &str) -> (PathBuf, PathBuf, ClaudeSource) {
-    let base = temp_dir(name);
+fn setup(name: &str) -> (TestDir, PathBuf, ClaudeSource) {
+    let base = TestDir::new(name);
     let root = base.join("projects");
     let dir = root.join("-Users-demo-projects-big");
     fs::create_dir_all(&dir).unwrap();
@@ -56,7 +52,7 @@ fn setup(name: &str) -> (PathBuf, PathBuf, ClaudeSource) {
 /// 扫描只读头尾，精确计数时这一「行」超长被跳过，内存都不随文件变大。
 #[test]
 fn huge_sparse_file_scans_in_bounded_memory() {
-    let (base, path, src) = setup("sparse");
+    let (_base, path, src) = setup("sparse");
     {
         let mut f = File::create(&path).unwrap();
         writeln!(f, "{}", user("开头的问题", 0)).unwrap();
@@ -88,14 +84,13 @@ fn huge_sparse_file_scans_in_bounded_memory() {
     );
     // 预览最多往回读 8MB、计数单行上限 16MB；200MB 整读进来会远超这个数。
     assert!(grew < 48 * MB, "内存峰值涨了 {}MB", grew / MB);
-    fs::remove_dir_all(base).unwrap();
 }
 
 /// 实打实写满 200MB 的普通对话（约 10 万行），量扫描、预览、精确计数的耗时和内存。耗时长，手动跑。
 #[test]
 #[ignore = "写 200MB 文件，手动跑：cargo test --release --test sources_large -- --ignored --nocapture"]
 fn real_200mb_file_timing() {
-    let (base, path, src) = setup("real");
+    let (_base, path, src) = setup("real");
     let filler = "这是一段比较长的回答，模拟真实对话里的代码说明和改动总结。".repeat(30);
     let mut users = 0;
     {
@@ -138,5 +133,4 @@ fn real_200mb_file_timing() {
         grew as f64 / MB as f64
     );
     assert!(grew < 64 * MB, "内存峰值涨了 {}MB", grew / MB);
-    fs::remove_dir_all(base).unwrap();
 }

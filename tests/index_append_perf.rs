@@ -3,6 +3,7 @@
 //! `cargo test --release --test index_append_perf -- --ignored --nocapture`
 
 mod index_common;
+mod test_dir;
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -75,5 +76,4 @@ fn append_one_line_to_900mb_session() {
         appended_ms[4],
     );
     assert!(appended_ms[2] < 50.0, "追加后更新太慢：{appended_ms:?}");
-    std::fs::remove_dir_all(&env.root).unwrap();
 }

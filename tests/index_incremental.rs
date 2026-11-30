@@ -2,6 +2,7 @@
 //! 不按文件组织的来源（Codex）整家重扫，按 id 对齐，暂时扫不到时留着缓存。
 
 mod index_common;
+mod test_dir;
 
 use std::fs;
 use std::io;
@@ -12,7 +13,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use huitai::core::{Session, SessionId, Vendor};
 use huitai::index::Index;
 use huitai::sources::{Command, PreviewMessage, Scan, Source, Transcript, TrashEntry};
-use index_common::{Env, assistant_line, ids, temp_dir, title_line};
+use index_common::{Env, assistant_line, ids, title_line};
+use test_dir::TestDir;
 
 #[test]
 fn only_changed_files_are_reread() {
@@ -227,7 +229,7 @@ impl Source for Whole {
 
 #[test]
 fn whole_vendor_rescan_aligns_by_id() {
-    let dir = temp_dir("whole");
+    let dir = TestDir::new("whole");
     let state = Arc::new(Mutex::new(Ok(vec![
         session("x", 10, 1),
         session("y", 20, 1),
@@ -264,7 +266,7 @@ fn whole_vendor_rescan_aligns_by_id() {
 /// 整家重扫的来源：版本加一时内容没变也全部重写；同时开着的旧版不覆盖、不删新版写的对话。
 #[test]
 fn whole_vendor_rescan_respects_parse_version() {
-    let dir = temp_dir("whole-version");
+    let dir = TestDir::new("whole-version");
     let open = |state: &Arc<Mutex<Result<Vec<Session>, String>>>, version| {
         Index::open(
             &dir,

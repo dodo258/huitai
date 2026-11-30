@@ -492,17 +492,11 @@ fn ctx(e: io::Error, path: &Path) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("huitai-trash-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d
-    }
+    use crate::test_dir::TestDir;
 
     #[test]
     fn move_in_and_restore_round_trip() {
-        let d = temp("roundtrip");
+        let d = TestDir::new("roundtrip");
         let file = d.join("vendor/proj/s1.jsonl");
         let side = d.join("vendor/proj/s1");
         fs::create_dir_all(&side).unwrap();
@@ -530,7 +524,7 @@ mod tests {
 
     #[test]
     fn restore_refuses_to_overwrite() {
-        let d = temp("overwrite");
+        let d = TestDir::new("overwrite");
         let file = d.join("s.jsonl");
         fs::write(&file, b"old").unwrap();
         let trash = Trash::new(d.join("trash"));
@@ -546,7 +540,7 @@ mod tests {
 
     #[test]
     fn missing_files_is_not_found() {
-        let d = temp("missing");
+        let d = TestDir::new("missing");
         let trash = Trash::new(d.join("trash"));
         let err = trash
             .move_in(Vendor::Claude, "x", &[d.join("nope.jsonl")])
@@ -557,7 +551,7 @@ mod tests {
 
     #[test]
     fn hide_only_keeps_file_and_lists_id() {
-        let d = temp("hide");
+        let d = TestDir::new("hide");
         let file = d.join("rollout.jsonl");
         fs::write(&file, b"{}").unwrap();
         let trash = Trash::new(d.join("trash"));
@@ -607,7 +601,7 @@ mod tests {
     #[test]
     fn failure_midway_puts_everything_back() {
         for code in [libc::ENOSPC, libc::EXDEV, libc::EACCES, libc::EIO] {
-            let d = temp(&format!("midway-{code}"));
+            let d = TestDir::new(&format!("midway-{code}"));
             let files = two_files(&d);
             let trash = Trash::new(d.join("trash"));
             let err = trash
@@ -624,7 +618,7 @@ mod tests {
             assert!(trash.list().unwrap().is_empty());
             assert_eq!(fs::read_dir(trash.root()).unwrap().count(), 0, "不留空目录");
         }
-        let d = temp("exdev-msg");
+        let d = TestDir::new("exdev-msg");
         let files = two_files(&d);
         let err = Trash::new(d.join("trash"))
             .move_in_with(
@@ -642,7 +636,7 @@ mod tests {
     /// 移第二个失败、把第一个移回去也失败（磁盘出错）：第一个留在回收站且清单记着，能恢复，不丢。
     #[test]
     fn failed_rollback_stays_restorable() {
-        let d = temp("rollback");
+        let d = TestDir::new("rollback");
         let files = two_files(&d);
         let trash = Trash::new(d.join("trash"));
         let err = trash
@@ -669,7 +663,7 @@ mod tests {
     /// 恢复到一半失败：已移回的再放回回收站，这一条原样留着，之后能再恢复。
     #[test]
     fn restore_failure_midway_keeps_entry_intact() {
-        let d = temp("restore-midway");
+        let d = TestDir::new("restore-midway");
         let files = two_files(&d);
         let trash = Trash::new(d.join("trash"));
         let entry = trash.move_in(Vendor::Claude, "s1", &files).unwrap();
@@ -686,7 +680,7 @@ mod tests {
     /// 同一毫秒删同一条（或 id 清洗后同名的两条）：各占一个目录，互不覆盖，都能恢复。
     #[test]
     fn same_name_same_millisecond_never_collide() {
-        let d = temp("collide");
+        let d = TestDir::new("collide");
         let trash = Trash::new(d.join("trash"));
         let now = SystemTime::now();
         let a = d.join("a/x.jsonl");
@@ -724,7 +718,7 @@ mod tests {
     /// 原处已有同名的东西（文件、空目录、断掉的链接）：恢复报错，两边都不动。
     #[test]
     fn restore_never_overwrites_anything() {
-        let d = temp("noclobber");
+        let d = TestDir::new("noclobber");
         let trash = Trash::new(d.join("trash"));
         let file = d.join("s.jsonl");
         for kind in ["dir", "dangling"] {
@@ -764,7 +758,7 @@ mod tests {
         if unsafe { libc::geteuid() } == 0 {
             return; // root 不受目录权限限制，测不了。
         }
-        let d = temp("perm");
+        let d = TestDir::new("perm");
         let dir = d.join("vendor/proj");
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("s.jsonl");
@@ -785,7 +779,7 @@ mod tests {
         if unsafe { libc::geteuid() } == 0 {
             return;
         }
-        let d = temp("ro-trash");
+        let d = TestDir::new("ro-trash");
         let file = d.join("s.jsonl");
         fs::write(&file, b"keep").unwrap();
         let root = d.join("trash");
@@ -801,7 +795,7 @@ mod tests {
     #[test]
     fn interrupted_move_still_restores() {
         for moved_back in [0, 1] {
-            let d = temp(&format!("interrupted-{moved_back}"));
+            let d = TestDir::new(&format!("interrupted-{moved_back}"));
             let files = two_files(&d);
             let trash = Trash::new(d.join("trash"));
             let entry = trash.move_in(Vendor::Claude, "s1", &files).unwrap();
@@ -818,7 +812,7 @@ mod tests {
     /// 最新一条原处被占恢复不了：报错不覆盖，它排到最后，u 接着能恢复更早的；腾出原处后它也能恢复。
     #[test]
     fn blocked_entry_does_not_hold_up_older_ones() {
-        let d = temp("blocked");
+        let d = TestDir::new("blocked");
         let trash = Trash::new(d.join("trash"));
         let (old, new) = (d.join("old.jsonl"), d.join("new.jsonl"));
         let t0 = SystemTime::now() - Duration::from_secs(60);
@@ -853,7 +847,7 @@ mod tests {
     /// 过了保留天数的条目连同回收站里的文件一起清掉；原路径上的东西、链接指向的文件、没过期的、只隐藏的都不动。
     #[test]
     fn expired_entries_are_purged_inside_trash_only() {
-        let d = temp("purge");
+        let d = TestDir::new("purge");
         let trash = Trash::new(d.join("trash")).keep_days(30);
         let now = SystemTime::now();
         let put = |name: &str, age: Duration| {
@@ -925,7 +919,7 @@ mod tests {
     /// 删除（回收站操作）时顺手清过期的。
     #[test]
     fn move_in_purges_expired() {
-        let d = temp("purge-on-move");
+        let d = TestDir::new("purge-on-move");
         let trash = Trash::new(d.join("trash")).keep_days(30);
         let (a, b) = (d.join("a.jsonl"), d.join("b.jsonl"));
         fs::write(&a, b"a").unwrap();
@@ -943,7 +937,7 @@ mod tests {
 
     #[test]
     fn empty_or_missing_root_lists_nothing() {
-        let d = temp("emptyroot");
+        let d = TestDir::new("emptyroot");
         assert!(Trash::new(d.join("nope")).list().unwrap().is_empty());
         fs::create_dir_all(d.join("t/garbage")).unwrap();
         assert!(Trash::new(d.join("t")).list().unwrap().is_empty());

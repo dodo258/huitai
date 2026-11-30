@@ -138,10 +138,14 @@ fn quota_bar_turns_yellow_then_red() {
             resets_at: None,
         }]);
         app.quota.insert((Vendor::Codex, String::new()), r);
-        let buf = render(app, W, H);
-        let x = (0..W)
+        // 没地方画额度条时只剩百分比，颜色照变。
+        let narrow = render(app, W, H);
+        // 额度条和八家短名都写得下的宽度。
+        let buf = render(app, 140, H);
+        let x = (0..140)
             .find(|&x| buf[(x, 0)].symbol() == "━")
             .expect("有额度条");
+        assert_eq!(pct_fg(&narrow), pct_fg(&buf));
         (buf[(x, 0)].fg, pct_fg(&buf))
     };
     assert_eq!(bar(&mut app, 50.0), (t.accent(Vendor::Codex), t.text));
@@ -153,7 +157,7 @@ fn quota_bar_turns_yellow_then_red() {
 
 /// 顶栏百分号的前景色（这一家只有一个额度窗口，顶栏只有一个 %）。
 fn pct_fg(buf: &Buffer) -> Color {
-    let x = (0..W)
+    let x = (0..buf.area.width)
         .find(|&x| buf[(x, 0)].symbol() == "%")
         .expect("顶栏有百分比");
     buf[(x, 0)].fg

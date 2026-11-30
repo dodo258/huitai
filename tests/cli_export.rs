@@ -1,13 +1,13 @@
 //! `ai export` 端到端：假家目录里两个 Claude 账号（默认 `~/.claude` 和 `CLAUDE_CONFIG_DIR` 指的工作号）
 //! 放同一个会话 id、不同正文，跑真二进制。样例都是手写的。
 
-mod sources_common;
+mod test_dir;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use sources_common::temp_dir;
+use test_dir::TestDir;
 
 const ID: &str = "77777777-7777-4777-8777-777777777777";
 
@@ -23,8 +23,8 @@ fn session(text: &str) -> String {
 }
 
 /// 假家目录；返回（家目录，默认账号的会话文件）。`work` 是 `None` 时工作号里没有这个 id。
-fn home(name: &str, personal: &str, work: Option<&str>) -> (PathBuf, PathBuf) {
-    let home = temp_dir(name);
+fn home(name: &str, personal: &str, work: Option<&str>) -> (TestDir, PathBuf) {
+    let home = TestDir::new(name);
     fs::create_dir_all(home.join(".claude-work/projects")).unwrap();
     let mut files = Vec::new();
     let both = [(".claude", Some(personal)), (".claude-work", work)];

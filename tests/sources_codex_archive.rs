@@ -3,6 +3,7 @@
 //! `.zst` 时读归档；全文搜索和导出拿得到正文。样例是手写的 `tests/fixtures/codex/archived/*.jsonl`，测试里压成 `.zst`。
 
 mod sources_common;
+mod test_dir;
 
 use std::fs;
 use std::path::PathBuf;
@@ -11,7 +12,8 @@ use huitai::core::{Session, Vendor};
 use huitai::export::{self, Meta};
 use huitai::index::{Entry, Index};
 use huitai::sources::{CodexSource, Part, Role, Source, Trash};
-use sources_common::{at, build_db, fixture, temp_dir};
+use sources_common::{at, build_db, fixture};
+use test_dir::TestDir;
 
 const ID: &str = "aaaaaaaa-0000-4000-8000-00000000000c";
 const NAME: &str = "rollout-2026-11-01T09-00-00-aaaaaaaa-0000-4000-8000-00000000000c.jsonl";
@@ -26,20 +28,19 @@ fn compress(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// 一个 Codex 根目录，`files` 是（相对根目录的路径，内容）。
-fn root_with(name: &str, files: &[(String, Vec<u8>)]) -> (PathBuf, CodexSource) {
-    let base = temp_dir(name);
-    let root = base.join("codex");
+fn root_with(name: &str, files: &[(String, Vec<u8>)]) -> (TestDir, CodexSource) {
+    let root = TestDir::new(name).at("codex");
     for (rel, bytes) in files {
         let p = root.join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(&p, bytes).unwrap();
     }
     fs::create_dir_all(&root).unwrap();
-    let src = CodexSource::new(&root, Trash::new(base.join("trash")));
+    let src = CodexSource::new(&*root, Trash::new(root.with_file_name("trash")));
     (root, src)
 }
 
-fn archived_root(name: &str) -> (PathBuf, CodexSource) {
+fn archived_root(name: &str) -> (TestDir, CodexSource) {
     root_with(name, &[(format!("{DAY}/{NAME}.zst"), compress(&plain()))])
 }
 
@@ -52,8 +53,8 @@ fn only(src: &CodexSource) -> Session {
 
 #[test]
 fn archive_reads_the_same_as_plain_rollout() {
-    let (_, zsrc) = archived_root("codex-zst-same");
-    let (_, psrc) = root_with("codex-zst-plain", &[(format!("{DAY}/{NAME}"), plain())]);
+    let (_base, zsrc) = archived_root("codex-zst-same");
+    let (_base, psrc) = root_with("codex-zst-plain", &[(format!("{DAY}/{NAME}"), plain())]);
     let z = only(&zsrc);
     let p = only(&psrc);
 
@@ -160,7 +161,7 @@ fn db_thread_whose_rollout_was_archived_reads_the_archive() {
 #[test]
 fn plain_and_archive_side_by_side_list_once() {
     // Codex 正在压：`.zst` 写好、`.jsonl` 还没删。
-    let (_, src) = root_with(
+    let (_base, src) = root_with(
         "codex-zst-both",
         &[
             (format!("{DAY}/{NAME}"), plain()),
@@ -181,7 +182,7 @@ fn overlong_line_in_archive_is_skipped() {
     );
     lines.insert(6, huge);
     let bytes = (lines.join("\n") + "\n").into_bytes();
-    let (_, src) = root_with(
+    let (_base, src) = root_with(
         "codex-zst-long",
         &[(format!("{DAY}/{NAME}.zst"), compress(&bytes))],
     );
@@ -198,7 +199,7 @@ fn overlong_line_in_archive_is_skipped() {
 
 #[test]
 fn broken_archive_is_reported_not_fatal() {
-    let (_, src) = root_with(
+    let (_base, src) = root_with(
         "codex-zst-broken",
         &[(format!("{DAY}/{NAME}.zst"), b"not zstd at all".to_vec())],
     );

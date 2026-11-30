@@ -243,15 +243,8 @@ fn create_tmp(tmp: &Path, old: &fs::Metadata) -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
     use std::os::unix::fs::PermissionsExt;
-
-    fn dir(name: &str) -> PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("huitai-cli-export-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d
-    }
 
     fn tmp_of(old: &Path) -> PathBuf {
         let name = old.file_name().unwrap().to_string_lossy();
@@ -260,7 +253,7 @@ mod tests {
 
     #[test]
     fn failed_write_keeps_the_old_export() {
-        let d = dir("fail");
+        let d = TestDir::new("fail");
         let source = d.join("s1.jsonl");
         fs::write(&source, "原始记录\n").unwrap();
         let old = d.join("old.md");
@@ -273,7 +266,7 @@ mod tests {
 
     #[test]
     fn taken_temp_name_is_left_alone() {
-        let d = dir("taken");
+        let d = TestDir::new("taken");
         let old = d.join("old.md");
         fs::write(&old, "旧导出\n").unwrap();
         // 临时文件名被别人的普通文件占着：建不出临时文件就报错，不删那个文件。
@@ -286,7 +279,7 @@ mod tests {
 
     #[test]
     fn temp_file_is_private_from_the_start() {
-        let d = dir("private");
+        let d = TestDir::new("private");
         let old = d.join("old.md");
         fs::write(&old, "旧导出\n").unwrap();
         fs::set_permissions(&old, fs::Permissions::from_mode(0o600)).unwrap();

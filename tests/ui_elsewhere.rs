@@ -1,10 +1,11 @@
 //! 别处在用：不归会话台托管、但会话文件 2 分钟内还在写的对话（桌面端、别的终端、后台任务里跑着）。
 //! 状态灯和预览元信息写「别处在用」；回车 / ⌥回车先问一句再开。时钟用假的（`App::now`），文件 mtime 用临时文件。
 
+mod test_dir;
 mod ui_support;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use huitai::core::{SessionId, SessionState, Vendor};
@@ -13,16 +14,10 @@ use huitai::ui::App;
 use huitai::ui::app::{Effect, Prompt};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use test_dir::TestDir;
 use ui_support::*;
 
 const ID: &str = "c-shop-3";
-
-fn temp_dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("huitai-ui-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
-    d
-}
 
 fn touch(path: &Path, at: SystemTime) {
     fs::write(path, "{}\n").unwrap();
@@ -69,7 +64,7 @@ fn screen(app: &mut App) -> String {
 
 #[test]
 fn recent_writes_stats_only_recent_conversations() {
-    let dir = temp_dir("recent");
+    let dir = TestDir::new("recent");
     let written = now() - Duration::from_secs(30);
     let mk = |id: &str, mins: u64, exists: bool| {
         let mut e = selected(&app_with(None, now()));
@@ -94,7 +89,7 @@ fn recent_writes_stats_only_recent_conversations() {
 
 #[test]
 fn file_written_within_two_minutes_is_elsewhere_with_fake_clock() {
-    let dir = temp_dir("mtime");
+    let dir = TestDir::new("mtime");
     let file = dir.join("c-shop-3.jsonl");
     // 最后一条消息 20 分钟前，文件 30 秒前还在写（比如工具调用的输出）。
     touch(&file, now() - Duration::from_secs(30));
@@ -151,7 +146,7 @@ fn recent_last_message_alone_counts_as_elsewhere() {
 #[test]
 fn background_running_count_uses_the_same_judgement() {
     // 后台对话 c-auto-1 一分钟前还在写；改成 10 分钟前但文件刚写过，也还算在跑。
-    let dir = temp_dir("auto");
+    let dir = TestDir::new("auto");
     let file = dir.join("c-auto-1.jsonl");
     touch(&file, now() - Duration::from_secs(20));
     let mut app = demo_app(Vendor::Claude);
@@ -278,8 +273,10 @@ fn codex_conversation_hosted_under_temp_id_is_not_elsewhere() {
 
 // ---- 顶栏「别处」 ----
 
+/// 宽到状态的字和八家短名都写得下。
 fn top_line(app: &mut App) -> String {
-    screen(app).lines().next().unwrap_or_default().to_owned()
+    let text = dump(&render(app, 140, 30));
+    text.lines().next().unwrap_or_default().to_owned()
 }
 
 #[test]
@@ -304,7 +301,7 @@ fn top_bar_counts_conversations_open_elsewhere() {
 
 #[test]
 fn elsewhere_chip_spins_while_one_is_working() {
-    let dir = temp_dir("chip-busy");
+    let dir = TestDir::new("chip-busy");
     let path = dir.join("busy.jsonl");
     touch(&path, now() - Duration::from_secs(20));
     let mut app = app_with(Some(&path), now() - Duration::from_secs(20));

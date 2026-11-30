@@ -1,6 +1,7 @@
 //! 后台：启动立刻返回；先扫一遍、建全文索引；之后 FSEvents 发现新文件和改动，只重读变了的文件。
 
 mod index_common;
+mod test_dir;
 
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};

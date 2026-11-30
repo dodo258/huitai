@@ -1576,13 +1576,11 @@ fn finish(shared: &Shared, hosted: &Arc<Hosted>, code: Option<i32>) {
 mod tests {
     use super::*;
     use crate::core::Vendor;
+    use crate::test_dir::TestDir;
 
-    fn shared_in(tag: &str) -> Arc<Shared> {
-        let dir = PathBuf::from(format!("/tmp/htd-{}-{tag}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+    fn shared_in(dir: &TestDir) -> Arc<Shared> {
         Arc::new(Shared {
-            dir,
+            dir: dir.to_path_buf(),
             ..Shared::default()
         })
     }
@@ -1625,12 +1623,12 @@ mod tests {
         assert!(matches!(r, Response::Error(_)), "应答：{r:?}");
         assert_eq!(pid, None, "启动了一条登记表里找不到的进程");
         assert!(lock(&shared.running).is_empty());
-        let _ = fs::remove_dir_all(&shared.dir);
     }
 
     #[test]
     fn attach_racing_with_exit_does_not_start_an_unmanaged_process() {
-        let shared = shared_in("exit");
+        let dir = TestDir::new("exit");
+        let shared = shared_in(&dir);
         let hosted = register(&shared, "a");
         // 进程退出的收尾抢在这个 Attach 锁住之前做完。
         finish(&shared, &hosted, Some(0));
@@ -1640,7 +1638,8 @@ mod tests {
 
     #[test]
     fn attach_racing_with_kill_of_unstarted_does_not_start_it() {
-        let shared = shared_in("kill");
+        let dir = TestDir::new("kill");
+        let shared = shared_in(&dir);
         let hosted = register(&shared, "a");
         assert_eq!(shared.kill(&hosted.spec.id), Response::Ok);
         let r = late_attach(&shared, &hosted);
@@ -1649,7 +1648,8 @@ mod tests {
 
     #[test]
     fn project_name_control_characters_never_reach_the_title_sequence() {
-        let shared = shared_in("title");
+        let dir = TestDir::new("title");
+        let shared = shared_in(&dir);
         let spec = SpawnSpec {
             id: SessionId::from("t"),
             vendor: Vendor::Claude,
@@ -1673,7 +1673,6 @@ mod tests {
         let (mut out, mut signals) = (Vec::new(), Vec::new());
         Scanner::new(&prefix).feed(b"\x1b]0;x\x07", &mut out, &mut signals);
         assert_eq!(out, "\x1b]0;◆等你 ab\\cde · Claude · x\x07".as_bytes());
-        let _ = fs::remove_dir_all(&shared.dir);
     }
 
     #[test]

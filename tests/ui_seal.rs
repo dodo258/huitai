@@ -83,12 +83,13 @@ fn status_counts_own_conversations_across_vendors() {
     assert_eq!(app.global_counts(), (3, 3));
     let t = top(&mut app, W);
     assert!(t.contains("◐3 在跑") && t.contains("◆3 待处理"), "{t}");
-    // 停在哪家都显示三家合计。
+    // 停在哪家都显示三家合计；pi 的额度写得长，120 列时状态的字让给别家短名。
     app.key(key(KeyCode::Tab));
-    assert!(top(&mut app, W).contains("◐3 在跑  ◆3 待处理"));
+    assert!(top(&mut app, 140).contains("◐3 在跑  ◆3 待处理"));
+    assert!(top(&mut app, W).contains("◐3 ◆3 "));
 
     // 状态颜色：在跑绿、等你黄，符号和数字是状态色，后面的字是次要色。
-    let buf = render(&mut app, W, H);
+    let buf = render(&mut app, 140, H);
     let (run, wait) = (
         Theme::DARK.state(SessionState::Running),
         Theme::DARK.state(SessionState::Waiting),

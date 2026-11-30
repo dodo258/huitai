@@ -4,6 +4,7 @@
 //! 测试进程自己是当前版本的客户端。
 
 mod host_support;
+mod test_dir;
 
 use std::fs;
 use std::io::Read;
@@ -42,7 +43,7 @@ fn spawn_echo(home: &Home, id: &str) -> SessionId {
         id: id.clone(),
         vendor: Vendor::Claude,
         project: "proj".to_owned(),
-        cwd: home.home.clone(),
+        cwd: home.home.to_path_buf(),
         command: r#"while read l; do echo "got:$l"; [ "$l" = bye ] && exit 0; done"#.to_owned(),
     };
     assert_eq!(
@@ -222,7 +223,7 @@ fn interrupted_records_survive_a_version_change() {
         serde_json::from_slice(&fs::read(&running).unwrap()).unwrap();
     list.push(serde_json::json!({
         "id": "future", "vendor": "pi", "project": "proj",
-        "cwd": home.home, "started_at": 1, "resume_hint": {"turn": 3}
+        "cwd": &*home.home, "started_at": 1, "resume_hint": {"turn": 3}
     }));
     fs::write(&running, serde_json::to_vec(&list).unwrap()).unwrap();
 

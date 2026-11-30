@@ -2,10 +2,8 @@
 //! 收回后不进被中断、设置 0 关闭，以及退出键不管用时按步骤 SIGTERM / SIGKILL。
 
 mod host_support;
+mod test_dir;
 
-use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,10 +15,9 @@ use huitai::host::{
     self, Attachment, Daemon, DaemonHandle, EventStream, HostEvent, Request, Response, Snapshot,
     interrupt,
 };
+use test_dir::TestDir;
 
 const MIN: Duration = Duration::from_secs(60);
-
-static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 /// 进程内守护进程 + 手动快进的假时钟。
 struct IdleHost {
@@ -31,12 +28,7 @@ struct IdleHost {
 
 impl IdleHost {
     fn start(minutes: u32) -> Self {
-        let dir = PathBuf::from(format!(
-            "/tmp/hti-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = TestDir::short("idle").at("d");
         let now = Arc::new(Mutex::new(Instant::now()));
         let clock = {
             let now = Arc::clone(&now);

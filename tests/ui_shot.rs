@@ -5,6 +5,8 @@
 //! 终端背景色查询（OSC 11）由这里按深色/浅色作答，顺带验证跟随终端深浅色。
 //! 同时实测按键到重绘：写入按键 → 收到第一个字节 / 这一帧写完（之后 50ms 没有输出）。
 
+mod test_dir;
+
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -24,6 +26,7 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor, Rgb};
 use huitai::ui::app::SPINNER;
+use test_dir::TestDir;
 
 const COLS: u16 = 132;
 const ROWS: u16 = 34;
@@ -1425,15 +1428,19 @@ fn stop_daemon(home: &Path) {
         unsafe {
             libc::kill(pid as libc::pid_t, libc::SIGTERM);
         }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while host::request(&dir, &Request::Ping).is_ok() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 
-/// 测试结束（含失败）时删掉假家目录。
-struct Cleanup(PathBuf);
+/// 测试结束（含失败）时停掉会话台拉起的守护进程。
+struct StopDaemon(PathBuf);
 
-impl Drop for Cleanup {
+impl Drop for StopDaemon {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        stop_daemon(&self.0);
     }
 }
 
@@ -1451,15 +1458,11 @@ fn real_terminal_screenshots() {
     fs::create_dir_all(&out).unwrap();
     // 假家目录不能放在临时目录或工作树里：那些路径会被归进「零散对话」「agentq 工作树」折叠组。
     let real_home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
-    let home = real_home
-        .join("Library/Caches")
-        .join(format!("huitai-ui-shot-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&home);
-    let _cleanup = Cleanup(home.clone());
+    let home = TestDir::new_in(&real_home.join("Library/Caches"), "shot").canonical();
+    let _daemon = StopDaemon(home.to_path_buf());
     fake_home(&home);
     // projects_root（默认 ~/projects）下还没有对话的目录，N 的候选里也有。
     fs::create_dir_all(home.join("projects/landing")).unwrap();
-    let home = home.canonicalize().unwrap();
 
     let run = Run::start(&home, false);
     run.wait_for("购物车结算按钮点了没反应");
@@ -1631,10 +1634,11 @@ fn real_terminal_screenshots() {
     run.press(b"\x1b");
     run.quit();
 
-    // 手机竖屏宽（45 列）：m 的新建行和输入的字都看得到。
+    // 手机竖屏宽（45 列）：m 的新建行、按键和输入的字都看得到。
     let run = Run::start_sized(&home, false, 45, 24);
     run.wait_for("购物车结算按钮");
     run.send(b"m");
+    run.wait_for("Tab 补全 · ↑↓ 选 · ⏎ 确定 · Esc 取消");
     run.wait_for("＋ 新建项目：输入名字，建在 ~/projects");
     run.save(&out, "11-newdir-narrow");
     run.send(b"reading-room");

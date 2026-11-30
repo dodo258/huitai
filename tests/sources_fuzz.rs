@@ -2,23 +2,18 @@
 //! 不 panic，坏行跳过（好行该列出来的照样列出来）。数据全部由固定种子生成，失败可复现；不读真实会话。
 
 mod fuzz_support;
+mod test_dir;
 
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use fuzz_support::{MIXED, Rng, bad_line};
 use huitai::core::{Session, Vendor};
 use huitai::sources::{ClaudeSource, CodexSource, PiSource, Source, Trash};
 use serde_json::json;
-
-fn temp_dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("huitai-fuzz-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
-    d
-}
+use test_dir::TestDir;
 
 /// 一家的样例：头行（可能没有）、用户行、AI 行、追加在末尾的标题行（可能没有）。
 struct Sample {
@@ -181,7 +176,7 @@ const FILES: usize = 160;
 
 #[test]
 fn claude_parser_survives_fuzz() {
-    let root = temp_dir("claude").join("projects");
+    let root = TestDir::new("claude").at("projects");
     let dir = root.join("-Users-demo-projects-shop");
     fs::create_dir_all(&dir).unwrap();
     let mut rng = Rng::new(0xC1A0);
@@ -204,7 +199,7 @@ fn claude_parser_survives_fuzz() {
 
 #[test]
 fn codex_parser_survives_fuzz() {
-    let base = temp_dir("codex");
+    let base = TestDir::new("codex");
     let root = base.join("codex");
     let day = root.join("sessions/2026/11/02");
     fs::create_dir_all(&day).unwrap();
@@ -243,7 +238,7 @@ fn codex_parser_survives_fuzz() {
 
 #[test]
 fn pi_parser_survives_fuzz() {
-    let base = temp_dir("pi");
+    let base = TestDir::new("pi");
     let root = base.join("sessions");
     let dir = root.join("--Users-demo-projects-blog--");
     fs::create_dir_all(&dir).unwrap();
@@ -294,7 +289,7 @@ fn assert_vendor(v: Vendor, sessions: &[Session]) {
 /// 读到一半的文件：末尾是半截行时，扫描结果和没有这半行时一样；补齐后再扫就多出这一句。
 #[test]
 fn half_written_last_line_is_ignored_until_complete() {
-    let root = temp_dir("half").join("projects");
+    let root = TestDir::new("half").at("projects");
     let dir = root.join("-Users-demo-projects-shop");
     fs::create_dir_all(&dir).unwrap();
     let s = claude_sample();
@@ -323,7 +318,7 @@ fn half_written_last_line_is_ignored_until_complete() {
 /// 第一行比扫描读的开头一段（64KB）还长（Codex 的 session_meta 带很长的系统提示）：对话照样列出来。
 #[test]
 fn codex_long_session_meta_is_still_listed() {
-    let base = temp_dir("longmeta");
+    let base = TestDir::new("longmeta");
     let root = base.join("codex");
     let day = root.join("sessions/2026/11/02");
     fs::create_dir_all(&day).unwrap();
@@ -357,7 +352,7 @@ fn codex_long_session_meta_is_still_listed() {
 /// 最后一行比扫描读的结尾一段还长（大段工具输出）：改过的标题、最后时间仍从结尾读到。
 #[test]
 fn claude_long_last_line_keeps_tail_info() {
-    let root = temp_dir("longtail").join("projects");
+    let root = TestDir::new("longtail").at("projects");
     let dir = root.join("-Users-demo-projects-shop");
     fs::create_dir_all(&dir).unwrap();
     let s = claude_sample();

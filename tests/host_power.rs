@@ -1,6 +1,7 @@
 //! 有对话在跑时持有防休眠断言，全部停下就释放。单独一个测试进程，按本进程 pid 查 `pmset`。
 
 mod host_support;
+mod test_dir;
 
 use std::process::Command;
 use std::thread;

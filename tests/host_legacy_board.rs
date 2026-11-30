@@ -4,11 +4,11 @@
 //! `Events`…）读不懂就直接关连接，代表以后订阅格式改了的旧版。
 
 mod host_support;
+mod test_dir;
 
-use std::fs;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -18,27 +18,20 @@ use huitai::core::{SessionId, Vendor};
 use huitai::host::client::{BoardItem, board_feed};
 use huitai::host::protocol::{self, KIND_REQUEST, KIND_RESPONSE};
 use huitai::host::{self, BoardInfo, Build, HelloReply, HostedInfo, Request, Response};
+use test_dir::TestDir;
 
 const POLL: Duration = Duration::from_millis(50);
 
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-
 /// 假守护进程，握手报 `hello` 这个版本。drop 时删 socket、停下。
 struct FakeDaemon {
-    dir: PathBuf,
+    dir: TestDir,
     hosted: Arc<Mutex<Vec<HostedInfo>>>,
     stop: Arc<AtomicBool>,
 }
 
 impl FakeDaemon {
     fn start(hello: Build, hosted: Vec<HostedInfo>) -> Self {
-        let dir = PathBuf::from(format!(
-            "/tmp/htl-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::short("legacy");
         let listener = UnixListener::bind(host::socket_path(&dir)).unwrap();
         let hosted = Arc::new(Mutex::new(hosted));
         let stop = Arc::new(AtomicBool::new(false));
@@ -66,7 +59,6 @@ impl Drop for FakeDaemon {
         self.stop.store(true, Ordering::SeqCst);
         // 叫醒 accept，让监听线程看到 stop。
         let _ = UnixStream::connect(host::socket_path(&self.dir));
-        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 

@@ -339,6 +339,7 @@ impl Drop for StageDir {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
     use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
@@ -347,11 +348,8 @@ mod tests {
 
     const ARCH: &str = "aarch64";
 
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("huitai-update-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        fs::canonicalize(&dir).unwrap()
+    fn temp_dir(name: &str) -> TestDir {
+        TestDir::new(name).canonical()
     }
 
     /// 本地假服务器：按路径回固定内容，没有的回 404；记下收到的请求头。
@@ -457,7 +455,6 @@ mod tests {
         let mode = fs::metadata(&exe).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755);
         assert!(leftovers(&dir).is_empty());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// 别人在安装目录里预先放了指向别处的链接（按旧做法可猜的 `.ai-update-<pid>`）：
@@ -481,7 +478,6 @@ mod tests {
             vec![planted.file_name().unwrap().to_string_lossy().into_owned()],
             "只剩别人放的链接，自己的暂存目录删掉"
         );
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -494,7 +490,6 @@ mod tests {
         assert!(err.contains("校验不对"), "{err}");
         assert_eq!(fs::read(&exe).unwrap(), b"old build");
         assert!(leftovers(&dir).is_empty(), "临时文件要删掉");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -513,7 +508,6 @@ mod tests {
         assert!(err.is_err(), "别的架构的包不能装");
         assert_eq!(fs::read(&exe).unwrap(), b"old build");
         assert!(leftovers(&dir).is_empty());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -529,7 +523,6 @@ mod tests {
         let api = format!("http://127.0.0.1:{port}/latest");
         assert!(update_direct(&api, "0.1.0", &exe, ARCH).is_err());
         assert_eq!(fs::read(&exe).unwrap(), b"old build");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -541,7 +534,6 @@ mod tests {
         assert!(msg.contains("最新"), "{msg}");
         assert_eq!(fs::read(&exe).unwrap(), b"old build");
         assert_eq!(srv.heads.lock().unwrap().len(), 1, "只问了一次发布信息");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -580,7 +572,6 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         // 已经装上新版就不提示了。
         assert_eq!(check(&dir, t0 + 86_401, "0.2.0", fetch), None);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -604,7 +595,6 @@ mod tests {
             check(&dir, 1000 + 2 * 86_400, "0.1.0", fail),
             Some("0.3.0".to_owned())
         );
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -614,7 +604,6 @@ mod tests {
             let dir = temp_dir("norepo");
             assert_eq!(board_check(&dir), None);
             assert!(!dir.join(CACHE_FILE).exists());
-            fs::remove_dir_all(&dir).unwrap();
         }
     }
 

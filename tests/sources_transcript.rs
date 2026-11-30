@@ -2,13 +2,15 @@
 //! Codex 没有 rollout 文件时从正文库读。样例都是手写的。
 
 mod sources_common;
+mod test_dir;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use huitai::core::{Session, SessionId, Vendor};
 use huitai::sources::{ClaudeSource, CodexSource, Part, PiSource, Role, Source, Transcript, Trash};
-use sources_common::{at, build_db, temp_dir};
+use sources_common::{at, build_db};
+use test_dir::TestDir;
 
 fn session(vendor: Vendor, id: &str, path: PathBuf) -> Session {
     Session {
@@ -45,7 +47,7 @@ fn write(path: &Path, lines: &[&str]) {
 
 #[test]
 fn claude_messages_tools_and_results_in_order() {
-    let base = temp_dir("tr-claude");
+    let base = TestDir::new("tr-claude");
     let path = base.join("projects/-Users-demo-projects-a/s1.jsonl");
     write(
         &path,
@@ -86,7 +88,7 @@ fn claude_messages_tools_and_results_in_order() {
 
 #[test]
 fn pi_tool_calls_and_tool_results() {
-    let base = temp_dir("tr-pi");
+    let base = TestDir::new("tr-pi");
     let path = base.join("sessions/--Users-demo--/2026-11-20T10-00-00-000Z_p1.jsonl");
     write(
         &path,
@@ -110,7 +112,7 @@ fn pi_tool_calls_and_tool_results() {
 
 #[test]
 fn codex_rollout_tools_without_duplicates() {
-    let base = temp_dir("tr-codex-file");
+    let base = TestDir::new("tr-codex-file");
     let root = base.join("codex");
     let path = root.join("sessions/2026/11/20/rollout-2026-11-20T10-00-00-c1.jsonl");
     write(
@@ -146,7 +148,7 @@ fn codex_rollout_tools_without_duplicates() {
 
 #[test]
 fn codex_history_db_when_rollout_is_gone() {
-    let base = temp_dir("tr-codex-db");
+    let base = TestDir::new("tr-codex-db");
     let root = base.join("codex");
     fs::create_dir_all(&root).unwrap();
     let id = "ffffffff-0000-4000-8000-000000000006";
@@ -187,7 +189,7 @@ fn codex_history_db_when_rollout_is_gone() {
 
 #[test]
 fn missing_file_is_an_error_for_jsonl_sources() {
-    let base = temp_dir("tr-missing");
+    let base = TestDir::new("tr-missing");
     let src = ClaudeSource::new(base.join("projects"), Trash::new(base.join("trash")));
     assert!(
         src.load_transcript(&session(Vendor::Claude, "x", base.join("none.jsonl")))

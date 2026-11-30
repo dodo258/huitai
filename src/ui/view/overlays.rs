@@ -4,19 +4,23 @@ use super::list::{key_hints, select_bg};
 use super::*;
 
 /// N 的目录候选：贴在底栏上方、和列表一样宽，最上面固定一行「＋ 新建」，下面最多 [`newdir::SHOWN`] 个候选；
-/// ↑↓ 选中的那行高亮，没选就是「＋ 新建」那行。
+/// ↑↓ 选中的那行高亮，没选就是「＋ 新建」那行。`keys` 是底栏放不下的按键，写在最下面一行，紧挨着输入框。
 pub(super) fn dir_candidates(
     buf: &mut Buffer,
     list: Rect,
     app: &App,
     picker: &DirPicker,
+    keys: &str,
     t: &Theme,
     accent: Color,
 ) {
     let matches = picker.matches();
     let fixed = usize::from(picker.new_row.is_some());
     let rows = (fixed + matches.len().min(newdir::SHOWN)).max(1) as u16;
-    let h = (rows + 1).min(list.height);
+    // 太矮了先留标题、「＋ 新建」和一个候选。
+    const MIN_H_WITH_KEYS: u16 = 4;
+    let footer = u16::from(!keys.is_empty() && list.height >= MIN_H_WITH_KEYS);
+    let h = (rows + 1 + footer).min(list.height);
     if h == 0 {
         return;
     }
@@ -57,7 +61,10 @@ pub(super) fn dir_candidates(
         select_bg(buf, full, selected, t, accent);
         r
     };
-    let room = usize::from(h - 1);
+    if footer > 0 {
+        row(buf, line(h - 1), vec![], key_hints(keys, t, accent));
+    }
+    let room = usize::from(h - 1 - footer);
     if let Some(new) = &picker.new_row
         && room > 0
     {

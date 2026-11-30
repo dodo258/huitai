@@ -412,7 +412,7 @@ fn stability_protocol_abuse() {
                     id: id.clone(),
                     vendor: Vendor::Claude,
                     project: "abuse".to_owned(),
-                    cwd: rig.home.home.clone(),
+                    cwd: rig.home.home.to_path_buf(),
                     command: "exec sleep 600".to_owned(),
                 }),
                 7 => Request::Attach {

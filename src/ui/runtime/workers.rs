@@ -654,13 +654,12 @@ pub(super) fn system_alert(msg: Message) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     /// 主人在设置里关了「检查新版本」后，后台线程下一轮就不再找各家、不再联网（审查退回第 1 轮）。
     #[test]
     fn cli_checks_follow_the_saved_setting() {
-        let dir = std::env::temp_dir().join(format!("huitai-cli-checks-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new("cli-checks");
         let config = dir.join("config.json");
         let cli_checks_on = |c: &Path| config_flag(c, "check_updates", true);
         assert!(cli_checks_on(&config), "没有设置文件按默认开");
@@ -690,7 +689,6 @@ mod tests {
             "关了自动升级就不自动升"
         );
         assert!(cli_checks_on(&config));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 同一家同一版只说一次为什么没自动升（每 10 分钟看一轮，不反复说）；出了下一版再说。

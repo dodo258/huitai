@@ -4,7 +4,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,27 +13,22 @@ use huitai::host::{
     Response, Screen, SpawnSpec,
 };
 
+use crate::test_dir::TestDir;
+
 pub const WAIT: Duration = Duration::from_secs(10);
 pub const COLS: u16 = 60;
 pub const ROWS: u16 = 12;
 
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-
-/// 进程内的守护进程，数据目录在 /tmp 下（socket 路径不能太长）。drop 时结束所有对话、删目录。
+/// 进程内的守护进程，数据目录在 /tmp 下（socket 路径不能太长）。drop 时先结束所有对话，再删目录。
 pub struct TestHost {
-    pub dir: PathBuf,
+    pub dir: TestDir,
     /// 进程内接口（守护进程的提醒循环在测试里不跑，状态由测试自己设）。
     pub handle: DaemonHandle,
 }
 
 impl TestHost {
     pub fn start() -> Self {
-        let dir = PathBuf::from(format!(
-            "/tmp/hta-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = TestDir::short("host").at("d");
         let daemon = Daemon::bind(&dir).expect("守护进程监听失败");
         let handle = daemon.handle();
         thread::spawn(move || daemon.run());
@@ -52,7 +46,7 @@ impl TestHost {
             id: id.clone(),
             vendor: Vendor::Claude,
             project: "demo".to_owned(),
-            cwd: self.dir.clone(),
+            cwd: self.dir.to_path_buf(),
             command: script.to_owned(),
         };
         assert_eq!(self.request(&Request::Spawn(spec)), Response::Ok);
@@ -100,12 +94,22 @@ impl TestHost {
 
 impl Drop for TestHost {
     fn drop(&mut self) {
-        if let Ok(Response::List(list)) = host::request(&self.dir, &Request::List) {
-            for i in list {
-                let _ = host::request(&self.dir, &Request::Kill { id: i.id });
-            }
-        }
-        let _ = fs::remove_dir_all(&self.dir);
+        end_all(&self.dir);
+    }
+}
+
+/// 结束守护进程托管的全部对话，等它们都收尾（之后没有 CLI 再往临时目录里写）。守护进程不在就什么都不做。
+fn end_all(dir: &Path) {
+    let list = || match host::request(dir, &Request::List) {
+        Ok(Response::List(list)) => list,
+        _ => Vec::new(),
+    };
+    for i in list() {
+        let _ = host::request(dir, &Request::Kill { id: i.id });
+    }
+    let deadline = Instant::now() + WAIT;
+    while !list().is_empty() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -226,18 +230,16 @@ pub fn contains(hay: &[u8], needle: &[u8]) -> bool {
 
 pub const AI: &str = env!("CARGO_BIN_EXE_ai");
 
-/// 用真的 `ai` 二进制：HOME 指到短的临时目录，`ai` 的数据目录就落在它下面。drop 时结束守护进程、删目录。
+/// 用真的 `ai` 二进制：HOME 指到短的临时目录，`ai` 的数据目录就落在它下面。drop 时先结束托管的对话和守护进程，再删目录。
 pub struct Home {
-    pub home: PathBuf,
+    pub home: TestDir,
     pub data: PathBuf,
     pub daemon_pid: Option<u32>,
 }
 
 impl Home {
     pub fn new(tag: &str) -> Self {
-        let home = PathBuf::from(format!("/tmp/htl-{}-{tag}", std::process::id()));
-        let _ = fs::remove_dir_all(&home);
-        fs::create_dir_all(&home).unwrap();
+        let home = TestDir::short(tag);
         let data = home.join("Library/Application Support/huitai");
         Self {
             home,
@@ -276,12 +278,19 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
-        if let Some(pid) = self.daemon_pid {
-            // SAFETY: 只给测试自己拉起的守护进程发 SIGTERM。
-            unsafe {
-                libc::kill(pid as libc::pid_t, libc::SIGTERM);
+        let Some(pid) = self.daemon_pid else { return };
+        end_all(&self.data);
+        let pid = pid as libc::pid_t;
+        // SAFETY: 只给测试自己拉起的守护进程发信号；它是本进程的子进程，waitpid 收尸。
+        unsafe {
+            libc::kill(pid, libc::SIGTERM);
+            let deadline = Instant::now() + WAIT;
+            while libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) == 0 {
+                if Instant::now() >= deadline {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+                thread::sleep(Duration::from_millis(10));
             }
         }
-        let _ = fs::remove_dir_all(&self.home);
     }
 }

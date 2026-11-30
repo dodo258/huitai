@@ -418,9 +418,9 @@ fn same_name_projects_show_path_and_preview_shows_full_path() {
     assert!(text.contains("~/projects/shop"));
     assert!(text.contains("已在标签页打开"));
     let top = row_text(&render(&mut app, W, H), 0);
-    // 五家同屏：当前这家写全名，别的家缩成标记。
+    // 八家同屏：当前这家写全名，别的家写短名。
     assert!(
-        top.contains("会话台") && top.contains("✻ Claude │ ◎ │ π │ ☤ │ K"),
+        top.contains("会话台") && top.contains("✻ Claude │ Codex │ pi │ Hermes │ Kimi"),
         "{top}"
     );
     assert!(top.contains("5 小时") && top.contains("23%"));
@@ -516,7 +516,9 @@ fn cli_update_mark_after_the_tab() {
     assert!(!top(&mut app, W).contains('↑'));
 
     app.cli_updates.insert(Vendor::Codex, "0.172.0".to_owned());
-    let compact = top(&mut app, W);
+    let short = top(&mut app, W);
+    assert!(short.contains("│ Codex↑ │"), "写短名的标签带着：{short}");
+    let compact = top(&mut app, 100);
     assert!(compact.contains("◎↑"), "缩成标记的标签也带着：{compact}");
     assert!(!compact.contains("Claude↑"), "{compact}");
     let buf = render(&mut app, W, H);
@@ -533,7 +535,8 @@ fn cli_update_mark_after_the_tab() {
     assert!(!top(&mut app, W).contains('↑'), "关了检查就不标");
 }
 
-/// 八家同屏：放不下时别家先写短名、先省额度细节（来源、第二个窗口）；状态的字和额度百分比也放不下了，别家才缩成标记。
+/// 八家同屏：放不下时别家先写短名，先省额度细节（来源、第二个窗口、进度条），再省状态的字；
+/// 状态的数和额度百分比也放不下了，别家才缩成标记。
 #[test]
 fn other_tabs_keep_short_names_before_turning_into_marks() {
     let mut app = demo_app(Vendor::Claude);
@@ -549,7 +552,17 @@ fn other_tabs_keep_short_names_before_turning_into_marks() {
             assert!(!t.contains("7 天"), "第二个窗口先让给名字：{t}");
         }
     }
-    let narrow = top(&mut app, W);
+    let t = top(&mut app, W);
+    assert!(
+        t.contains(names) && t.contains("3 在跑") && t.ends_with("额度 5 小时 23%"),
+        "进度条先让给名字，状态的字留着：{t}"
+    );
+    let t = top(&mut app, 110);
+    assert!(
+        t.contains(names) && t.contains("◐3 ◆3 ") && t.ends_with("额度 5 小时 23%"),
+        "再窄状态的字也让，数留着：{t}"
+    );
+    let narrow = top(&mut app, 100);
     assert!(
         narrow.contains("✻ Claude │ ◎ │ π │ ☤ │ K") && narrow.contains("3 在跑"),
         "{narrow}"
@@ -560,6 +573,52 @@ fn other_tabs_keep_short_names_before_turning_into_marks() {
         wide.contains("◎ Codex │ π pi │ ☤ Hermes │ K Kimi Code"),
         "{wide}"
     );
+}
+
+/// 在跑、待处理、别处三段合计都有，右边又有额度：132 列、120 列每一家的页面上，别家都写短名，
+/// 合计的数和额度的数都在。
+#[test]
+fn tabs_keep_short_names_with_totals_and_quota() {
+    let names = [
+        "Claude",
+        "Codex",
+        "pi",
+        "Hermes",
+        "Kimi",
+        "Gemini",
+        "OpenCode",
+        "Antigravity",
+    ];
+    for v in Vendor::ALL {
+        let mut app = demo_app(v);
+        let e = claude_entries();
+        let other = e.iter().find(|e| e.session.id.as_str() == "c-api-1");
+        app.open_elsewhere.insert(other.unwrap().session.id.clone());
+        for w in [132, 120] {
+            let buf = render(&mut app, w, H);
+            let t = row_text(&buf, 0);
+            // 132 列至少留着「待处理」这个词；120 列除了读数写得长的 pi 也留。
+            if w == 132 || v != Vendor::Pi {
+                assert!(t.contains("◆3 待处理"), "{v} {w} 列：{t}");
+            }
+            for (tab, name) in names.iter().enumerate() {
+                let r = app.areas.tabs[tab].1;
+                let label: String = (r.x..r.right()).map(|x| buf[(x, 0)].symbol()).collect();
+                assert!(label.contains(name), "{v} {w} 列，{name}：{t}");
+            }
+            assert!(
+                t.contains("◐3") && t.contains("◆3") && t.contains("●1"),
+                "{v} {w} 列：{t}"
+            );
+            let quota = match v {
+                Vendor::Claude => "23%",
+                Vendor::Codex => "9%",
+                Vendor::Pi => "今天",
+                _ => "",
+            };
+            assert!(t.contains(quota), "{v} {w} 列：{t}");
+        }
+    }
 }
 
 /// 后台是旧版：顶栏右侧额度前一句暗色提示，条数跟着托管的对话走；放不下额度时额度让位。

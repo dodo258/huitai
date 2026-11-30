@@ -12,14 +12,6 @@ pub fn fixture(rel: &str) -> PathBuf {
         .join(rel)
 }
 
-/// 每个测试自己的空临时目录。
-pub fn temp_dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("huitai-it-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
-    d
-}
-
 /// 把 fixtures 下的目录整个复制到 `dst`。
 pub fn copy_tree(src: &Path, dst: &Path) {
     fs::create_dir_all(dst).unwrap();

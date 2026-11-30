@@ -15,3 +15,8 @@ pub mod opener;
 pub mod quota;
 pub mod sources;
 pub mod ui;
+
+/// 测试用的临时目录，和 `tests/` 共用一份；不进发布产物。
+#[cfg(test)]
+#[path = "../tests/test_dir/mod.rs"]
+mod test_dir;

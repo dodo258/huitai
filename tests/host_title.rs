@@ -2,6 +2,7 @@
 //! 只插在输出停在完整的地方，CLI 的其余字节一个不改。
 
 mod host_support;
+mod test_dir;
 
 use std::time::Duration;
 
@@ -204,7 +205,7 @@ fn daemon_notifier_drives_the_title_prefix() {
         id: id.clone(),
         vendor: Vendor::Claude,
         project: "demo".to_owned(),
-        cwd: home.home.clone(),
+        cwd: home.home.to_path_buf(),
         command: format!("{RAW} printf ready; read x; printf 'done\\007'; sleep 30"),
     };
     assert_eq!(

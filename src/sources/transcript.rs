@@ -157,15 +157,12 @@ pub(crate) fn output_text(output: &Value) -> String {
 mod tests {
     use super::*;
     use crate::sources::Role;
+    use crate::test_dir::TestDir;
     use serde_json::json;
     use std::io::Write;
-    use std::path::PathBuf;
 
-    fn temp_file(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("huitai-tr-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir.join("a.jsonl")
+    fn temp_file(name: &str) -> TestDir {
+        TestDir::new(name).at("a.jsonl")
     }
 
     fn lines_parts(v: &Value) -> Vec<Part> {

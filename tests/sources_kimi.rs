@@ -3,6 +3,7 @@
 //! 占位标题、已归档）、只有注入没说过话的对话、Kimi 自己的索引缓存目录。
 
 mod sources_common;
+mod test_dir;
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -12,7 +13,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use huitai::core::{Session, Vendor};
 use huitai::index::Index;
 use huitai::sources::{KimiSource, Part, PreviewMessage, Role, Source, Trash, kimi};
-use sources_common::{at, copy_tree, fixture, temp_dir};
+use sources_common::{at, copy_tree, fixture};
+use test_dir::TestDir;
 
 const APP: &str = "session_6b1f0c2e-4d3a-4b5c-9e8f-7a6b5c4d3e2f";
 const OLD: &str = "session_0a1b2c3d-1111-4222-8333-944455566677";
@@ -24,8 +26,8 @@ fn ms(n: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(n)
 }
 
-fn setup(name: &str) -> (PathBuf, PathBuf, KimiSource) {
-    let base = temp_dir(name);
+fn setup(name: &str) -> (TestDir, PathBuf, KimiSource) {
+    let base = TestDir::new(name);
     let root = base.join("kimi-code/sessions");
     copy_tree(&fixture("kimi/sessions"), &root);
     let src = KimiSource::new(&root, Trash::new(base.join("trash")));
@@ -41,7 +43,7 @@ fn by_id<'a>(sessions: &'a [Session], id: &str) -> &'a Session {
 
 #[test]
 fn lists_conversations_from_state_and_wire() {
-    let (_, root, src) = setup("kimi-scan");
+    let (_base, root, src) = setup("kimi-scan");
     let scan = src.scan();
     assert!(scan.problems.is_empty(), "{:?}", scan.problems);
     let mut ids: Vec<&str> = scan.sessions.iter().map(|s| s.id.as_str()).collect();
@@ -75,7 +77,7 @@ fn lists_conversations_from_state_and_wire() {
 
 #[test]
 fn both_files_are_session_files() {
-    let (_, root, src) = setup("kimi-files");
+    let (_base, root, src) = setup("kimi-files");
     let files = src.session_files().unwrap().unwrap();
     let rel: Vec<String> = files
         .iter()
@@ -101,7 +103,7 @@ fn both_files_are_session_files() {
 
 #[test]
 fn preview_and_transcript() {
-    let (_, _, src) = setup("kimi-preview");
+    let (_base, _, src) = setup("kimi-preview");
     let scan = src.scan();
     let app = by_id(&scan.sessions, APP);
 
@@ -147,7 +149,7 @@ fn preview_and_transcript() {
 
 #[test]
 fn resume_and_new_commands() {
-    let (_, _, src) = setup("kimi-cmd");
+    let (_base, _, src) = setup("kimi-cmd");
     let scan = src.scan();
     let app = by_id(&scan.sessions, APP);
     let r = src.resume_cmd(app);
@@ -164,7 +166,7 @@ fn resume_and_new_commands() {
 
 #[test]
 fn created_at_reads_state() {
-    let (_, _, src) = setup("kimi-created");
+    let (_base, _, src) = setup("kimi-created");
     let scan = src.scan();
     assert_eq!(
         kimi::created_at(&by_id(&scan.sessions, APP).path),
@@ -253,7 +255,7 @@ fn either_file_changing_refreshes_the_conversation() {
 
 #[test]
 fn trash_moves_the_whole_session_dir() {
-    let (_, root, src) = setup("kimi-trash");
+    let (_base, root, src) = setup("kimi-trash");
     let scan = src.scan();
     let dir = root.join(APP_WS).join(APP);
     let entry = src.trash(by_id(&scan.sessions, APP)).unwrap();
@@ -266,12 +268,12 @@ fn trash_moves_the_whole_session_dir() {
 
 #[test]
 fn missing_root_and_broken_state() {
-    let base = temp_dir("kimi-missing");
+    let base = TestDir::new("kimi-missing");
     let src = KimiSource::new(base.join("nope"), Trash::new(base.join("trash")));
     let scan = src.scan();
     assert!(scan.sessions.is_empty() && scan.problems.is_empty());
 
-    let (_, root, src) = setup("kimi-broken");
+    let (_base, root, src) = setup("kimi-broken");
     fs::write(
         root.join(APP_WS).join(APP).join("state.json"),
         b"{ not json",
@@ -306,7 +308,7 @@ fn only_session_files_affect_the_list() {
 
 #[test]
 fn moment_from_last_turn() {
-    let (_, _, src) = setup("kimi-moment");
+    let (_base, _, src) = setup("kimi-moment");
     let scan = src.scan();
     let m = src.load_moment(by_id(&scan.sessions, APP)).unwrap();
     assert_eq!(m.tool, None, "工具调用都有返回");
@@ -351,7 +353,7 @@ fn texts_of(msgs: &[PreviewMessage]) -> Vec<&str> {
 /// `context.undo`、`context.undone`），老版本只写 `context.undo`；两种都认。新增那段有撤销时精确计数从头重数。
 #[test]
 fn undone_turns_are_hidden_and_not_counted() {
-    let base = temp_dir("kimi-undo");
+    let base = TestDir::new("kimi-undo");
     let root = base.join("sessions");
     let id = "session_undo0000-1111-4222-8333-944455566677";
     let mut lines = vec![
@@ -448,7 +450,7 @@ fn undone_turns_are_hidden_and_not_counted() {
 /// 撤销往回数轮次时先碰到压缩就不撤（上游这时撤销失败）；轮次中间插的话（`inTurn`）不算一轮。
 #[test]
 fn undo_stops_at_compaction_and_skips_in_turn_messages() {
-    let base = temp_dir("kimi-undo-compact");
+    let base = TestDir::new("kimi-undo-compact");
     let root = base.join("sessions");
     let id = "session_undo1111-1111-4222-8333-944455566677";
     let in_turn = format!(
@@ -490,7 +492,7 @@ fn undo_stops_at_compaction_and_skips_in_turn_messages() {
 /// 审计 v0.1.3 第 14 条：大文件开头一大段注入、结尾一大段输出，唯一一句用户发言在头尾都没读到的中间，照样列出。
 #[test]
 fn only_user_message_in_the_unread_middle_is_listed() {
-    let base = temp_dir("kimi-middle");
+    let base = TestDir::new("kimi-middle");
     let root = base.join("sessions");
     let id = "session_mid00000-1111-4222-8333-944455566677";
     let injection = format!(
@@ -558,7 +560,7 @@ fn losing_either_file_drops_the_conversation_from_the_index() {
 /// 不拿撤掉的那句当标题。
 #[test]
 fn undo_reaching_past_the_tail_window_replays_for_the_title() {
-    let base = temp_dir("kimi-undo-window");
+    let base = TestDir::new("kimi-undo-window");
     let root = base.join("sessions");
     let id = "session_undo2222-1111-4222-8333-944455566677";
     let mut lines = vec![

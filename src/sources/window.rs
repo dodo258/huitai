@@ -389,12 +389,11 @@ fn complete_suffix(buf: &[u8]) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
     use std::fs;
 
-    fn tmp(name: &str, content: &[u8]) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("huitai-window-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let p = dir.join(name);
+    fn tmp(name: &str, content: &[u8]) -> TestDir {
+        let p = TestDir::new("window").at(name);
         fs::write(&p, content).unwrap();
         p
     }

@@ -883,6 +883,7 @@ pub fn is_session_id(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     /// 按上游 identifier.ts 的算法生成 descending id 的时间部分。
     fn descending_hex(ms: u64, counter: u64) -> String {
@@ -909,12 +910,10 @@ mod tests {
     }
 
     /// 用 tests/fixtures/opencode/opencode.sql 建库，再跑 `extra` 改几行。
-    fn fixture_db(name: &str, extra: &str) -> (PathBuf, OpenCodeSource) {
+    fn fixture_db(name: &str, extra: &str) -> (TestDir, OpenCodeSource) {
         use std::io::Write;
         use std::process::Stdio;
-        let dir = std::env::temp_dir().join(format!("huitai-oc-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new(name);
         let db = dir.join("opencode.db");
         let sql = std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode/opencode.sql"),
@@ -940,7 +939,7 @@ mod tests {
     fn archived_in_newer_schema_hides_the_older_copy() {
         const DUP_V2_NEWER: &str = "ses_e115d56bfffeDupV2newerAbCd";
         const DUP_V1_NEWER: &str = "ses_e114e147fffeDupV1newerAbCd";
-        let (dir, src) = fixture_db(
+        let (_dir, src) = fixture_db(
             "archived",
             &format!(
                 "update session_v2 set time_archived = time_updated + 1, time_updated = time_updated + 1 \
@@ -957,7 +956,7 @@ mod tests {
         assert_eq!(ids.len(), 3, "别的对话照列：{ids:?}");
 
         // 旧的那套被归档、新的那套没有：照列，取新的那套。
-        let (dir2, src) = fixture_db(
+        let (_dir2, src) = fixture_db(
             "archived-old",
             &format!(
                 "update session set time_archived = 1 where id = '{DUP_V2_NEWER}';\n\
@@ -972,8 +971,6 @@ mod tests {
             .expect("新的那套没归档，照列");
         assert_eq!(d2.title.as_deref(), Some("修结算按钮（2.x）"));
         assert!(scan.sessions.iter().any(|s| s.id.as_str() == DUP_V1_NEWER));
-        let _ = std::fs::remove_dir_all(dir);
-        let _ = std::fs::remove_dir_all(dir2);
     }
 
     /// 审计 v0.1.3 第 04 条：`--prompt` 在 2.x 自己提交，1.x 只填进输入框。按这条对话在哪套表里报。
@@ -1007,7 +1004,6 @@ mod tests {
             missing.message_delivery(&at("ses_e113ed23fffeV2onlyAbCdEfGh")),
             Delivery::Typed
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

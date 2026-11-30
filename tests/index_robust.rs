@@ -4,6 +4,7 @@
 
 mod fuzz_support;
 mod index_common;
+mod test_dir;
 
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};

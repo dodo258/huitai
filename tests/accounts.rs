@@ -2,6 +2,7 @@
 //! 恢复命令带对的目录变量；旧缓存升级不丢改名、置顶。数据全是 tests/fixtures 里手写的脱敏样例。
 
 mod sources_common;
+mod test_dir;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -11,18 +12,19 @@ use std::path::PathBuf;
 use huitai::core::{Account, AccountSetting, Session, Vendor, VendorDirs};
 use huitai::index::{Edit, Index};
 use huitai::sources::{Trash, account_env_prefix, accounts, source_of, sources_for};
-use sources_common::{copy_tree, fixture, temp_dir};
+use sources_common::{copy_tree, fixture};
+use test_dir::TestDir;
 
 /// 假家目录：`claude-a`（环境变量指的）、`claude-b`（设置里加的）各放一份 Claude 样例，
 /// `claude-link` 的 `projects` 链回 `claude-a/projects`（cc-switch 这类工具的做法）；
 /// `codex-a`（环境变量）、`codex-b`（设置）各放一份 Codex rollout 样例（同样的 id）。
 struct Home {
-    home: PathBuf,
+    home: TestDir,
 }
 
 impl Home {
     fn new(name: &str) -> Self {
-        let home = temp_dir(name);
+        let home = TestDir::new(name);
         for d in ["claude-a", "claude-b"] {
             copy_tree(&fixture("claude/projects"), &home.join(d).join("projects"));
         }

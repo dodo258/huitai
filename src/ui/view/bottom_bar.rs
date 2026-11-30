@@ -24,18 +24,31 @@ pub(super) fn bottom_bar(buf: &mut Buffer, area: Rect, app: &mut App, t: &Theme,
                 "⏎ 确定 · 留空恢复原名 · Esc 取消",
             ),
             Prompt::NewDir { vendor, picker } => {
-                let (label, hints) =
-                    new_dir_texts(*vendor, width(&picker.text), usize::from(inner.width));
+                let w = usize::from(inner.width);
+                let (label, hints) = new_dir_texts(*vendor, width(&picker.text), w);
                 let mut left = vec![
                     sp(label, fg(t.muted)),
                     sp(picker.text.clone(), fg(t.title)),
                     cursor,
                 ];
-                // 没选候选时写出 ⏎ 会去哪（只输名字是 projects_root 下面）。
+                // 没选候选时写出 ⏎ 会去哪（只输名字是 projects_root 下面）；要新建的候选里「＋ 新建」那行写了，
+                // 这里不重复。窄了截中间，太短就不写。
                 if picker.picked.is_none()
+                    && picker.new_row.is_none()
                     && let Some(dir) = picker.target(&app.projects_root(), &app.launch_dir)
                 {
-                    left.push(sp(format!("  → {}", tilde(&dir, &app.home)), fg(t.faint)));
+                    const TO: &str = "  → ";
+                    const MIN_DIR: usize = 8;
+                    let gap = if hints.is_empty() { 0 } else { 2 };
+                    let used = line_width(&left) + width(TO) + gap + width(hints);
+                    let dir = tilde(&dir, &app.home);
+                    let room = w.saturating_sub(used);
+                    if room >= width(&dir).min(MIN_DIR) {
+                        left.push(sp(
+                            format!("{TO}{}", truncate_middle(&dir, room)),
+                            fg(t.faint),
+                        ));
+                    }
                 }
                 (left, hints)
             }
@@ -175,12 +188,14 @@ pub(super) fn bottom_bar(buf: &mut Buffer, area: Rect, app: &mut App, t: &Theme,
     row(buf, inner, left, right);
 }
 
-/// 目录输入框的提示语和右边的按键：输入的字要看得到，放不下时先去掉开哪家，再减按键，最后去掉提示语。
-/// 按给输入留 [`INPUT_ROOM`] 格挑，打字时提示语不来回换。
+/// 目录输入框的按键。
+const NEW_DIR_KEYS: &str = "Tab 补全 · ↑↓ 选 · ⏎ 确定 · Esc 取消";
+
+/// 目录输入框的提示语和右边的按键：输入的字要看得到，放不下时先去掉开哪家，再把按键整行挪到输入框上面
+/// （这里是空的，见 [`new_dir_keys_above`]），最后去掉提示语。按给输入留 [`INPUT_ROOM`] 格挑，
+/// 打字时提示语不来回换。
 fn new_dir_texts(vendor: Vendor, text: usize, w: usize) -> (String, &'static str) {
     const INPUT_ROOM: usize = 24;
-    const KEYS: &str = "Tab 补全 · ↑↓ 选 · ⏎ 确定 · Esc 取消";
-    const FEW_KEYS: &str = "⏎ 确定 · Esc 取消";
     const SHORT: &str = "新项目名或目录  ";
     let long = format!("新项目名或目录，开 {} 对话  ", vendor.name());
     // 光标一格，和右边的按键隔两格。
@@ -189,11 +204,29 @@ fn new_dir_texts(vendor: Vendor, text: usize, w: usize) -> (String, &'static str
         width(label) + input + 1 + gap + width(hints) <= w
     };
     let room = text.max(INPUT_ROOM);
-    for (label, hints) in [(long.as_str(), KEYS), (SHORT, KEYS), (SHORT, FEW_KEYS)] {
-        if fits(label, room, hints) {
-            return (label.to_owned(), hints);
+    for label in [long.as_str(), SHORT] {
+        if fits(label, room, NEW_DIR_KEYS) {
+            return (label.to_owned(), NEW_DIR_KEYS);
         }
     }
     let label = if fits(SHORT, text, "") { SHORT } else { "" };
     (label.to_owned(), "")
+}
+
+/// 底栏（`bar`）放不下按键时，目录候选（和 `list` 一样宽）最下面一行写的按键；底栏放得下、或那行也放不下时是空的。
+pub(super) fn new_dir_keys_above(
+    vendor: Vendor,
+    text: &str,
+    bar: Rect,
+    list: Rect,
+) -> &'static str {
+    let inner = |r: Rect| usize::from(r.width.saturating_sub(2));
+    let (_, in_bar) = new_dir_texts(vendor, width(text), inner(bar));
+    if !in_bar.is_empty() {
+        return "";
+    }
+    [NEW_DIR_KEYS, "⏎ 确定 · Esc 取消"]
+        .into_iter()
+        .find(|k| width(k) <= inner(list))
+        .unwrap_or_default()
 }

@@ -2,12 +2,12 @@
 //! 原文件被删以后从备份列出来（预览、整段、搜索、导出），放回原处不覆盖。会话文件都是手写的脱敏假数据。
 
 mod index_common;
+mod test_dir;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use huitai::core::{Account, Vendor};
@@ -17,14 +17,13 @@ use huitai::sources::backup::{self, BACKUP_DIR, Backups, Saved};
 use huitai::sources::claude::{self, RetentionFrom};
 use huitai::sources::{ClaudeSource, Source, Trash, sources_for};
 
-use index_common::{Env, PROJECT, assistant_line, temp_dir, user_line};
+use index_common::{Env, PROJECT, assistant_line, user_line};
+use test_dir::TestDir;
 
 // ---- cleanupPeriodDays ----
 
 fn retention_of(settings: Option<&str>) -> claude::Retention {
-    // 并行跑的测试各用各的目录。
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let d = temp_dir(&format!("retention-{}", N.fetch_add(1, Ordering::Relaxed)));
+    let d = TestDir::new("retention");
     if let Some(s) = settings {
         fs::write(d.join("settings.json"), s).unwrap();
     }
@@ -387,7 +386,7 @@ fn put_back_restores_the_original_and_never_overwrites() {
 
 #[test]
 fn backups_live_next_to_the_trash_per_account() {
-    let home = temp_dir("backup-accounts");
+    let home = TestDir::new("backup-accounts");
     let data = home.join("data");
     let work = home.join(".claude-work");
     let accounts = [

@@ -8,6 +8,8 @@
 mod host_support;
 mod soak;
 mod stability;
+#[path = "../test_dir/mod.rs"]
+mod test_dir;
 
 use std::collections::HashSet;
 use std::fs;
@@ -231,7 +233,7 @@ impl Rig {
             id: id.clone(),
             vendor: Vendor::Claude,
             project: "stress".to_owned(),
-            cwd: self.home.home.clone(),
+            cwd: self.home.home.to_path_buf(),
             command: format!("stty raw -echo; {command}"),
         };
         assert_eq!(self.request(&Request::Spawn(spec)), Response::Ok);

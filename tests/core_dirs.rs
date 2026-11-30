@@ -3,7 +3,7 @@
 //! 旧版缓存名（只用来找旧标注）老三家、新几家都不变（不再支持的 Qwen Code 也照旧算），
 //! 现在的缓存按账号分，同一个目录给两家用也不撞。
 
-mod sources_common;
+mod test_dir;
 
 use std::ffi::OsString;
 use std::fs;
@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use huitai::core::{Account, Vendor, VendorDirs};
 use huitai::sources::{account_env_prefix, accounts, default_account_env_prefix, env_prefix};
-use sources_common::temp_dir;
+use test_dir::TestDir;
 
 const H: &str = "/h";
 
@@ -170,7 +170,7 @@ fn dir_seen_by_cli(
 /// 时，几个账号里默认账号的恢复命令仍指回家目录下的默认位置；以前只清 `dir_env`，会跑去别的库。
 #[test]
 fn default_account_command_ignores_inherited_dir_vars() {
-    let base = temp_dir("core-dirs-default-env");
+    let base = TestDir::new("core-dirs-default-env");
     let home = base.join("h");
     let xdg = base.join("xdg");
     fs::create_dir_all(home.join(".local/share/opencode")).unwrap();
@@ -209,7 +209,7 @@ fn default_account_command_ignores_inherited_dir_vars() {
         .info()
         .dir_vars
         .iter()
-        .map(|v| (*v, base.as_path()))
+        .map(|v| (*v, &*base))
         .collect();
     assert_eq!(
         dir_seen_by_cli(&prefix, &all_set, &home, vendor),
@@ -229,7 +229,7 @@ fn default_account_command_ignores_inherited_dir_vars() {
 /// 带它、清掉 `OPENCODE_DB`。
 #[test]
 fn account_command_clears_vars_that_would_override_it() {
-    let base = temp_dir("core-dirs-account-env");
+    let base = TestDir::new("core-dirs-account-env");
     let home = base.join("h");
     let elsewhere = base.join("rt");
     let x = base.join("xdg");
@@ -260,7 +260,7 @@ fn account_command_clears_vars_that_would_override_it() {
 /// 登录跑到新标签页那份）。
 #[test]
 fn account_command_carries_login_dir_with_sessions() {
-    let base = temp_dir("core-dirs-login-env");
+    let base = TestDir::new("core-dirs-login-env");
     let home = base.join("h");
     let x = base.join("xdg-work");
     let other = base.join("xdg-personal");

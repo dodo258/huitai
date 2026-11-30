@@ -61,6 +61,7 @@ pub(super) fn record_idle(src: &dyn Source, s: &Session, now: SystemTime, limit:
 mod tests {
     use super::*;
     use crate::sources::PiSource;
+    use crate::test_dir::TestDir;
 
     const MIN: Duration = Duration::from_secs(60);
     const LIMIT: Duration = Duration::from_secs(30 * 60);
@@ -68,11 +69,9 @@ mod tests {
     const DONE: &str = r#"{"type":"message","id":"a1","timestamp":"2026-11-20T10:02:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"好，随时叫我。"}],"stopReason":"stop","timestamp":1795168920000}}"#;
     const CALL: &str = r#"{"type":"message","id":"a2","timestamp":"2026-11-20T10:02:00.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"c1","name":"bash","arguments":{}}],"stopReason":"toolUse","timestamp":1795168920000}}"#;
 
-    /// 手写的 pi 会话文件，返回来源、对话和文件的修改时间（假时钟从它算起）。
-    fn pi(name: &str, lines: &[&str]) -> (PiSource, Session, SystemTime) {
-        let root =
-            std::env::temp_dir().join(format!("huitai-reclaim-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+    /// 手写的 pi 会话文件，返回来源、对话、文件的修改时间（假时钟从它算起）和临时目录。
+    fn pi(name: &str, lines: &[&str]) -> (PiSource, Session, SystemTime, TestDir) {
+        let root = TestDir::new(name);
         let dir = root.join("sessions/--Users-demo-p--");
         std::fs::create_dir_all(&dir).unwrap();
         let head = r#"{"type":"session","version":3,"id":"aaaaaaaa-0000-4000-8000-0000000000b1","timestamp":"2026-11-20T10:00:00.000Z","cwd":"/Users/demo/p"}"#;
@@ -82,34 +81,34 @@ mod tests {
         let src = PiSource::new(root.join("sessions"), Trash::new(root.join("trash")));
         let s = src.scan().sessions.pop().unwrap();
         let at = std::fs::metadata(&path).unwrap().modified().unwrap();
-        (src, s, at)
+        (src, s, at, root)
     }
 
     #[test]
     fn done_and_quiet_for_the_limit_is_reclaimed() {
-        let (src, s, t0) = pi("done", &[USER, DONE]);
+        let (src, s, t0, _root) = pi("done", &[USER, DONE]);
         assert!(!record_idle(&src, &s, t0 + 29 * MIN, LIMIT), "不到时长不收");
         assert!(record_idle(&src, &s, t0 + 30 * MIN, LIMIT));
     }
 
     #[test]
     fn mid_turn_or_new_question_is_kept() {
-        let (src, s, t0) = pi("call", &[USER, CALL]);
+        let (src, s, t0, _root) = pi("call", &[USER, CALL]);
         assert!(
             !record_idle(&src, &s, t0 + 600 * MIN, LIMIT),
             "最后是工具调用"
         );
-        let (src, s, t0) = pi("asked", &[USER, DONE, USER]);
+        let (src, s, t0, _root) = pi("asked", &[USER, DONE, USER]);
         assert!(!record_idle(&src, &s, t0 + 600 * MIN, LIMIT), "又问了一句");
     }
 
     #[test]
     fn vendors_without_a_record_judgement_are_left_to_the_daemon() {
-        let (_, mut s, t0) = pi("claude", &[USER, DONE]);
+        let (_, mut s, t0, root) = pi("claude", &[USER, DONE]);
         s.vendor = Vendor::Claude;
         let claude = crate::sources::ClaudeSource::new(
-            std::env::temp_dir().join("huitai-reclaim-none"),
-            Trash::new(std::env::temp_dir().join("huitai-reclaim-none-trash")),
+            root.join("claude"),
+            Trash::new(root.join("claude-trash")),
         );
         assert!(!record_idle(&claude, &s, t0 + 600 * MIN, LIMIT));
     }

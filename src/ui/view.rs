@@ -37,7 +37,7 @@ use list::list;
 use overlays::{cli_failures, dir_candidates, help, menu, settings};
 use preview::{preview, preview_head};
 use top_bar::top_bar;
-pub use top_bar::{QUOTA_ALERT, QUOTA_WARN, reset_note, tokens};
+pub use top_bar::{QUOTA_ALERT, QUOTA_WARN, QuotaCut, reset_note, tokens};
 
 /// 窄于这个宽度只显示列表，不显示预览。
 const MIN_SPLIT_WIDTH: u16 = 80;
@@ -139,8 +139,9 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme) {
         }
     }
     bottom_bar(buf, a.bottom, app, theme, accent);
-    if let Some(Prompt::NewDir { picker, .. }) = &app.prompt {
-        dir_candidates(buf, a.list, app, picker, theme, accent);
+    if let Some(Prompt::NewDir { vendor, picker }) = &app.prompt {
+        let keys = bottom_bar::new_dir_keys_above(*vendor, &picker.text, a.bottom, a.list);
+        dir_candidates(buf, a.list, app, picker, keys, theme, accent);
     }
     app.areas.menu = Rect::default();
     match app.overlay {
@@ -440,22 +441,25 @@ mod tests {
         use TabForm::{Full, Marks, Short};
         // 少于五家：每种写法都用全名，最后再写短名、缩成标记。
         assert_eq!(
-            with_tab_forms(vec![1, 2, 3], 4, 1),
+            with_tab_forms(vec![1, 2, 3], [7, 8, 9], 4, 1),
             [(1, Full), (2, Full), (3, Full), (3, Short), (3, Marks)]
         );
         // 五家以上：最全的写法先试全名，放不下别家写短名，一直缩到 plain 那种（这里是第 2 种），
-        // 还放不下才缩成标记，再从最全的写法试起。
+        // 再试更紧的几种，还放不下才缩成标记，再从最全的写法试起。
         assert_eq!(
-            with_tab_forms(vec![1, 2, 3], 5, 1),
+            with_tab_forms(vec![1, 2, 3], [7, 8, 9], 5, 1),
             [
                 (1, Full),
                 (1, Short),
                 (2, Short),
+                (7, Short),
+                (8, Short),
+                (9, Short),
                 (1, Marks),
                 (2, Marks),
                 (3, Marks)
             ]
         );
-        assert!(with_tab_forms(Vec::<u8>::new(), 5, 0).is_empty());
+        assert!(with_tab_forms(Vec::<u8>::new(), [7, 8, 9], 5, 0).is_empty());
     }
 }

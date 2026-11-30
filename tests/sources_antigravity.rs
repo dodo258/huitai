@@ -3,6 +3,7 @@
 //! 全文表标了归档的、标注文件里归档的、标注文件取消了归档的、子代理、没说过话的。
 
 mod sources_common;
+mod test_dir;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,8 @@ use huitai::index::Index;
 use huitai::sources::{
     AntigravitySource, Delivery, Part, Role, Source, Trash, accounts, source_of, sources_for,
 };
-use sources_common::{at, build_db, copy_tree, fixture, temp_dir};
+use sources_common::{at, build_db, copy_tree, fixture};
+use test_dir::TestDir;
 
 const ACTIVE: &str = "a9e10000-1111-4aaa-8bbb-000000000001";
 const UNTITLED: &str = "a9e10000-2222-4aaa-8bbb-000000000002";
@@ -24,8 +26,8 @@ const SUBAGENT: &str = "a9e10000-6666-4aaa-8bbb-000000000006";
 const EMPTY: &str = "a9e10000-7777-4aaa-8bbb-000000000007";
 
 /// 样例数据目录（在 `base/agy` 下），和读它的来源。
-fn setup(name: &str) -> (PathBuf, AntigravitySource) {
-    let base = temp_dir(name);
+fn setup(name: &str) -> (TestDir, AntigravitySource) {
+    let base = TestDir::new(name);
     let root = base.join("agy");
     build_root(&root);
     let src = AntigravitySource::new(&root, Trash::new(base.join("trash")));
@@ -92,7 +94,7 @@ fn lists_top_level_unarchived_conversations() {
 
 #[test]
 fn preview_and_transcript_follow_step_order() {
-    let (_, src) = setup("agy-preview");
+    let (_base, src) = setup("agy-preview");
     let scan = src.scan();
     let a = by_id(&scan.sessions, ACTIVE);
 
@@ -214,7 +216,7 @@ fn search_hits_title_and_body() {
 
 #[test]
 fn resume_and_new_commands() {
-    let (_, src) = setup("agy-cmd");
+    let (_base, src) = setup("agy-cmd");
     let scan = src.scan();
     let a = by_id(&scan.sessions, ACTIVE);
     let r = src.resume_cmd(a);
@@ -252,7 +254,7 @@ fn trash_only_hides() {
 
 #[test]
 fn missing_or_broken_db() {
-    let base = temp_dir("agy-missing");
+    let base = TestDir::new("agy-missing");
     let src = AntigravitySource::new(base.join("nope"), Trash::new(base.join("trash")));
     let scan = src.scan();
     assert!(scan.sessions.is_empty() && scan.problems.is_empty());
@@ -289,7 +291,7 @@ fn only_summaries_and_annotations_affect_the_list() {
 /// 两个都不带改目录的变量（官方没有这样的变量）。
 #[test]
 fn app_directory_is_a_second_account() {
-    let base = temp_dir("agy-accounts");
+    let base = TestDir::new("agy-accounts");
     let home = base.join("h");
     fs::create_dir_all(&home).unwrap();
     let mine = |home: &Path| {
@@ -323,7 +325,7 @@ fn app_directory_is_a_second_account() {
 /// 恢复也只放回 App 那条。以前按厂商 + 原生 id 记，两条一起消失。
 #[test]
 fn hiding_in_one_account_keeps_the_same_id_in_another() {
-    let base = temp_dir("agy-hide-per-account");
+    let base = TestDir::new("agy-hide-per-account");
     let home = base.join("h");
     build_root(&home.join(".gemini/antigravity-cli"));
     build_root(&home.join(".gemini/antigravity"));

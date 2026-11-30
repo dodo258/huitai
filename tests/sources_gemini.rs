@@ -4,14 +4,16 @@
 //! 0.30 以前的 sha256 目录、靠 `.project_root` 和靠 `projects.json` 认项目。
 
 mod sources_common;
+mod test_dir;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use huitai::core::{Session, Vendor};
 use huitai::index::Index;
 use huitai::sources::{GeminiSource, Part, PreviewMessage, Role, Source, Trash};
-use sources_common::{at, copy_tree, fixture, temp_dir};
+use sources_common::{at, copy_tree, fixture};
+use test_dir::TestDir;
 
 const MAIN: &str = "1a2b3c4d-1111-4aaa-8bbb-000000000001";
 const README: &str = "2b3c4d5e-2222-4aaa-8bbb-000000000002";
@@ -19,8 +21,8 @@ const LEGACY: &str = "3c4d5e6f-3333-4aaa-8bbb-000000000003";
 const MIGRATED: &str = "4d5e6f70-4444-4aaa-8bbb-000000000004";
 
 /// 把样例复制到临时目录：`<base>/gemini` 当 `~/.gemini`。
-fn setup(name: &str) -> (PathBuf, GeminiSource) {
-    let base = temp_dir(name);
+fn setup(name: &str) -> (TestDir, GeminiSource) {
+    let base = TestDir::new(name);
     let gemini = base.join("gemini");
     copy_tree(&fixture("gemini"), &gemini);
     let src = GeminiSource::new(gemini.join("tmp"), Trash::new(base.join("trash")));
@@ -51,7 +53,7 @@ fn texts(msgs: &[PreviewMessage]) -> Vec<(Role, &str)> {
 
 #[test]
 fn lists_conversations_from_both_registries() {
-    let (_, src) = setup("gemini-scan");
+    let (_base, src) = setup("gemini-scan");
     let scan = src.scan();
     assert!(scan.problems.is_empty(), "{:?}", scan.problems);
     // 子代理、只敲过命令的、sha256 旧目录里的副本都不列；迁移过的一对只列一条。
@@ -102,7 +104,7 @@ fn lists_conversations_from_both_registries() {
 
 #[test]
 fn preview_transcript_and_exact_count() {
-    let (_, src) = setup("gemini-preview");
+    let (_base, src) = setup("gemini-preview");
     let scan = src.scan();
     let main = by_id(&scan.sessions, MAIN);
 
@@ -155,7 +157,7 @@ fn preview_transcript_and_exact_count() {
 
 #[test]
 fn resume_and_new_commands() {
-    let (_, src) = setup("gemini-cmd");
+    let (_base, src) = setup("gemini-cmd");
     let scan = src.scan();
     let r = src.resume_cmd(by_id(&scan.sessions, MAIN));
     assert_eq!(r.shell_line(), format!("gemini --resume {MAIN}"));
@@ -241,7 +243,7 @@ fn unknown_project_dir_is_reported() {
 
 #[test]
 fn missing_root_is_empty_without_problems() {
-    let base = temp_dir("gemini-missing");
+    let base = TestDir::new("gemini-missing");
     let src = GeminiSource::new(base.join("nope/tmp"), Trash::new(base.join("trash")));
     let scan = src.scan();
     assert!(scan.sessions.is_empty() && scan.problems.is_empty());
@@ -318,7 +320,7 @@ fn large_file_reads_head_and_tail_and_replays_rewinds() {
 
 #[test]
 fn moment_from_last_turn() {
-    let (_, src) = setup("gemini-moment");
+    let (_base, src) = setup("gemini-moment");
     let scan = src.scan();
     let m = src.load_moment(by_id(&scan.sessions, MAIN)).unwrap();
     assert_eq!(m.tool, None, "工具调用都有返回");

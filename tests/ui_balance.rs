@@ -12,6 +12,7 @@ use huitai::quota::{
     Skipped,
 };
 use huitai::ui::app::{Effect, Overlay};
+use huitai::ui::view::QuotaCut;
 use huitai::ui::{App, Theme};
 use ratatui::crossterm::event::KeyCode;
 
@@ -333,6 +334,34 @@ fn pi_top_bar_shows_default_provider_balance() {
     assert!(top.contains("token"), "{top}");
 }
 
+/// 默认 provider 有两个额度窗口：132 列、120 列别家都写短名，进度条先去掉，两个窗口的百分比都在。
+#[test]
+fn pi_balance_bars_give_way_to_tab_names() {
+    let mut app = app_with_balance(Vendor::Pi);
+    let window = |label: &str, used| QuotaWindow {
+        label: label.to_owned(),
+        used_percent: used,
+        window_minutes: None,
+        resets_at: None,
+    };
+    let windows = BalanceValue::Windows(vec![window("5 小时", 83.0), window("周", 31.0)]);
+    for r in &mut app.balance.as_mut().unwrap().rows {
+        if let Ok(b) = &mut r.result {
+            b.value = windows.clone();
+        }
+    }
+    for w in [132, 120] {
+        let text = dump(&render(&mut app, w, H));
+        let top = text.lines().next().unwrap();
+        assert!(
+            top.contains("Claude │ Codex │ π pi │ Hermes │ Kimi │ Gemini │ OpenCode │ Antigravity"),
+            "{w} 列：{top}"
+        );
+        assert!(top.ends_with("额度 5 小时 83%   周 31%"), "{w} 列：{top}");
+        assert!(top.contains("◐3") && top.contains("◆3"), "{w} 列：{top}");
+    }
+}
+
 /// `needle` 第一次出现的格子位置（按显示宽度算列）。
 fn find(buf: &ratatui::buffer::Buffer, needle: &str) -> (u16, u16) {
     for (y, line) in dump(buf).lines().enumerate() {
@@ -363,8 +392,14 @@ fn top_of(v: BalanceValue) -> (String, usize) {
         v,
     );
     let b = row.result.clone().unwrap();
-    let spans =
-        huitai::ui::balance::top_spans(&row, &b, now(), Vendor::Pi, &Theme::DARK, false, false);
+    let cut = QuotaCut {
+        label: true,
+        second: false,
+        source: false,
+        reset: false,
+        bar: true,
+    };
+    let spans = huitai::ui::balance::top_spans(&row, &b, now(), Vendor::Pi, &Theme::DARK, cut);
     let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
     let filled = spans
         .iter()

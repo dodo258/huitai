@@ -162,7 +162,7 @@ fn clicking_elsewhere_opens_the_stale_section_to_reach_it() {
     app.open_elsewhere
         .insert(huitai::core::SessionId::from("c-resume-1"));
     let buf = render(&mut app, W, H);
-    assert!(dump(&buf).lines().next().unwrap().contains("1 别处"));
+    assert!(dump(&buf).lines().next().unwrap().contains("●1"));
     let r = app.areas.elsewhere;
     let click = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),

@@ -3,7 +3,8 @@
 //! 不预览、按会话台的做法预览（带上次的版本号，画面没变只回「没变」）、每次都要整屏（最坏情况）。
 //! 手动跑：cargo test --release --test host_preview_cpu -- --ignored --nocapture
 
-use std::fs;
+mod test_dir;
+
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::thread;
@@ -11,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use huitai::core::{SessionId, Vendor};
 use huitai::host::{self, Request, Response, Snapshot, SpawnSpec};
+use test_dir::TestDir;
 
 const AI: &str = env!("CARGO_BIN_EXE_ai");
 const WINDOW: Duration = Duration::from_secs(20);
@@ -31,24 +33,21 @@ fn cpu_time(pid: u32) -> Duration {
 
 struct Daemon {
     child: Child,
-    home: PathBuf,
+    home: TestDir,
 }
 
 impl Drop for Daemon {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = fs::remove_dir_all(&self.home);
     }
 }
 
 fn start_daemon() -> (Daemon, PathBuf) {
-    let home = PathBuf::from(format!("/tmp/htcpu-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&home);
-    fs::create_dir_all(&home).unwrap();
+    let home = TestDir::short("cpu");
     let child = Command::new(AI)
         .arg("daemon")
-        .env("HOME", &home)
+        .env("HOME", &*home)
         // 不抢全局呼出键、不弹系统通知。
         .env("HUITAI_NO_HOTKEY", "1")
         .env("HUITAI_NOTIFY_TO", "/dev/null")
@@ -98,7 +97,7 @@ fn idle_daemon_cpu_with_and_without_live_preview() {
         id: id.clone(),
         vendor: Vendor::Claude,
         project: "demo".to_owned(),
-        cwd: daemon.home.clone(),
+        cwd: daemon.home.to_path_buf(),
         // 画一屏 40 行彩色字后空闲。
         command: "stty raw -echo; i=1; while [ $i -le 40 ]; do printf '\\033[3%dm line %d %s\\033[0m\\r\\n' $((i % 8)) $i 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'; i=$((i + 1)); done; sleep 600".to_owned(),
     };

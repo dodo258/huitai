@@ -6,11 +6,11 @@
 //! 同一版自动只试一次、跨大版本不升）。不真跑任何安装。
 
 mod clis_support;
+mod test_dir;
 
 use std::collections::HashSet;
 use std::fs;
 use std::io;
-use std::mem::ManuallyDrop;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -26,6 +26,7 @@ use huitai::clis::{
     upgrade_from,
 };
 use huitai::core::Vendor;
+use test_dir::TestDir;
 
 const NOW: u64 = 1_800_000_000;
 
@@ -34,19 +35,25 @@ struct Tree {
     root: PathBuf,
     home: PathBuf,
     data: PathBuf,
+    /// 自己建的目录，离开作用域时删；`None` 是别的用例的目录。
+    _dir: Option<TestDir>,
 }
 
 impl Tree {
     fn new(name: &str) -> Self {
-        let d = std::env::temp_dir().join(format!("huitai-upgrade-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(d.join("home")).unwrap();
-        fs::create_dir_all(d.join("data")).unwrap();
-        let root = fs::canonicalize(&d).unwrap();
+        let dir = TestDir::new(name).canonical();
+        let t = Self::of(dir.to_path_buf(), Some(dir));
+        fs::create_dir_all(&t.home).unwrap();
+        fs::create_dir_all(&t.data).unwrap();
+        t
+    }
+
+    fn of(root: PathBuf, dir: Option<TestDir>) -> Self {
         Self {
             home: root.join("home"),
             data: root.join("data"),
             root,
+            _dir: dir,
         }
     }
 
@@ -176,16 +183,6 @@ fn no_hosted() -> io::Result<HashSet<Vendor>> {
 
 fn no_processes() -> io::Result<String> {
     Ok(String::new())
-}
-
-impl Drop for Tree {
-    fn drop(&mut self) {
-        let _ = std::process::Command::new("chmod")
-            .args(["-R", "u+w"])
-            .arg(&self.root)
-            .status();
-        let _ = fs::remove_dir_all(&self.root);
-    }
 }
 
 const T: Duration = Duration::from_secs(20);
@@ -402,11 +399,7 @@ fn upgrade_in_another_process() {
         return;
     };
     // 目录归起它的那条测试，这边不删。
-    let t = ManuallyDrop::new(Tree {
-        home: root.join("home"),
-        data: root.join("data"),
-        root,
-    });
+    let t = Tree::of(root, None);
     let login = t.login(&[]);
     let install = t.install(Vendor::Codex, &t.p("npm/bin/codex"), &login);
     let _ = upgrade(&install, "0.172.0", true, &t.runner(&login, T));
@@ -452,7 +445,9 @@ fn installer_keeps_the_lock_after_its_board_is_gone() {
 fn background_helper_does_not_hold_up_the_upgrade() {
     let (t, login, install) = codex_tree("helper");
     let npm = fs::read_to_string(t.p("tools/npm")).unwrap();
-    fs::write(t.p("tools/npm"), format!("{npm}sleep 30 &\n")).unwrap();
+    let pid = t.p("helper.pid");
+    let left_behind = format!("{npm}sleep 30 &\necho $! > '{}'\n", pid.display());
+    fs::write(t.p("tools/npm"), left_behind).unwrap();
     let started = Instant::now();
     let r = upgrade(
         &install,
@@ -464,6 +459,9 @@ fn background_helper_does_not_hold_up_the_upgrade() {
     assert!(r.ok, "{r:?}");
     assert!(started.elapsed() < Duration::from_secs(20));
     assert!(t.lock_free("codex"));
+    let helper: i32 = fs::read_to_string(pid).unwrap().trim().parse().unwrap();
+    // SAFETY: 只结束这条用例自己留在后台的 sleep。
+    unsafe { libc::kill(helper, libc::SIGTERM) };
 }
 
 #[test]

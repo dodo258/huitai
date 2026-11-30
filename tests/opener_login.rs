@@ -1,12 +1,15 @@
 //! 「开机自动打开会话台」的登录项：拼装各终端的启动参数、plist 内容、开关只动临时目录里的文件。
 //! 不碰真的 ~/Library/LaunchAgents，不调 launchctl。
 
+mod test_dir;
+
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use huitai::opener::Terminal;
 use huitai::opener::login::{self, LABEL, LoginItem};
+use test_dir::TestDir;
 
 const AI: &str = "/Users/demo/my tools/ai";
 const HOME: &str = "/Users/demo";
@@ -82,7 +85,7 @@ fn plist_runs_once_at_login_and_escapes_xml() {
 
 #[test]
 fn plist_is_valid_for_plutil() {
-    let dir = std::env::temp_dir().join(format!("huitai-plist-{}", std::process::id()));
+    let dir = TestDir::new("plist");
     let item = LoginItem::in_dir(&dir);
     item.enable(&args(&Terminal::Ghostty).unwrap()).unwrap();
     let out = Command::new("/usr/bin/plutil")
@@ -95,17 +98,11 @@ fn plist_is_valid_for_plutil() {
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn toggle_only_touches_the_given_dir() {
-    let dir = PathBuf::from(format!(
-        "{}/huitai-agents-{}",
-        std::env::temp_dir().display(),
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&dir);
+    let dir = TestDir::new("agents").at("LaunchAgents");
     let item = LoginItem::in_dir(&dir);
     assert_eq!(item.path(), dir.join(format!("{LABEL}.plist")));
     // 默认关：文件不存在。
@@ -123,5 +120,4 @@ fn toggle_only_touches_the_given_dir() {
     item.disable().unwrap();
     assert!(!item.is_enabled());
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
-    fs::remove_dir_all(&dir).unwrap();
 }

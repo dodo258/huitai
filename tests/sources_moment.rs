@@ -2,6 +2,7 @@
 //! 样例都是手写的；另外五家在各自的 sources_<家>.rs 里用它们的样例测。
 
 mod sources_common;
+mod test_dir;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,7 +13,8 @@ use huitai::sources::{
     AntigravitySource, ClaudeSource, CodexSource, HermesSource, Moment, OpenCodeSource, PiSource,
     Source, StepStatus, Trash, moment,
 };
-use sources_common::{at, temp_dir};
+use sources_common::at;
+use test_dir::TestDir;
 
 fn session(vendor: Vendor, id: &str, path: PathBuf) -> Session {
     Session {
@@ -35,7 +37,7 @@ fn write(path: &Path, lines: &[&str]) {
 }
 
 fn claude(name: &str, lines: &[&str]) -> Moment {
-    let base = temp_dir(name);
+    let base = TestDir::new(name);
     let path = base.join("projects/-Users-demo-projects-a/s1.jsonl");
     write(&path, lines);
     ClaudeSource::new(base.join("projects"), Trash::new(base.join("trash")))
@@ -44,7 +46,7 @@ fn claude(name: &str, lines: &[&str]) -> Moment {
 }
 
 fn codex(name: &str, lines: &[&str]) -> Moment {
-    let base = temp_dir(name);
+    let base = TestDir::new(name);
     let root = base.join("codex");
     let path = root.join("sessions/2026/11/20/rollout-2026-11-20T10-00-00-c1.jsonl");
     write(&path, lines);
@@ -188,7 +190,7 @@ fn codex_task_complete_and_turn_aborted() {
 #[test]
 fn codex_without_rollout_file_reads_history_db_like_transcript() {
     // 文件不在、也没有正文库：空的，不报错。
-    let base = temp_dir("mo-codex-gone");
+    let base = TestDir::new("mo-codex-gone");
     let root = base.join("codex");
     fs::create_dir_all(&root).unwrap();
     let m = CodexSource::new(&root, Trash::new(base.join("trash")))
@@ -199,7 +201,7 @@ fn codex_without_rollout_file_reads_history_db_like_transcript() {
 
 #[test]
 fn pi_pending_tool_call_then_reply() {
-    let base = temp_dir("mo-pi");
+    let base = TestDir::new("mo-pi");
     let path = base.join("sessions/--Users-demo--/2026-11-20T10-00-00-000Z_p1.jsonl");
     let mut lines = vec![
         r#"{"type":"session","id":"p1","cwd":"/Users/demo"}"#,
@@ -226,7 +228,7 @@ fn pi_pending_tool_call_then_reply() {
 #[test]
 fn only_the_tail_is_read() {
     // 很早以前的工具调用在尾部窗口之外：读不到也不算在跑。
-    let base = temp_dir("mo-tail");
+    let base = TestDir::new("mo-tail");
     let path = base.join("projects/-Users-demo-projects-a/s1.jsonl");
     let call = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"很早的命令"}}]}}"#;
     let filler = format!(r#"{{"type":"progress","data":"{}"}}"#, "x".repeat(1024));
@@ -248,7 +250,7 @@ fn only_the_tail_is_read() {
 
 #[test]
 fn missing_file_is_an_error_not_a_panic() {
-    let base = temp_dir("mo-missing");
+    let base = TestDir::new("mo-missing");
     let src = ClaudeSource::new(base.join("projects"), Trash::new(base.join("trash")));
     assert!(
         src.load_moment(&session(Vendor::Claude, "x", base.join("none.jsonl")))
@@ -260,7 +262,7 @@ fn missing_file_is_an_error_not_a_panic() {
 fn non_default_account_keeps_vendor_events() {
     use huitai::core::Account;
     use huitai::sources::AccountSource;
-    let base = temp_dir("mo-account");
+    let base = TestDir::new("mo-account");
     let dir = base.join(".claude-work");
     let path = dir.join("projects/-Users-demo-projects-a/s1.jsonl");
     write(

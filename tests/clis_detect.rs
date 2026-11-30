@@ -1,6 +1,8 @@
 //! 各家 CLI 认装法：每种装法一个手写目录树（临时 HOME，假程序和 package.json），认出的装法、读出的版本、
 //! 跟哪里比、会怎么升级都对；认不出装法、npm 前缀对不上、目录不可写各一个。
 
+mod test_dir;
+
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -10,20 +12,18 @@ use huitai::clis::{
 };
 use huitai::core::Vendor;
 use huitai::sources::{Trash, default_sources};
+use test_dir::TestDir;
 
 /// 一棵临时目录树：`root/home` 当家目录，`root/brew` 当 Homebrew 前缀。
 struct Tree {
-    root: PathBuf,
+    root: TestDir,
 }
 
 impl Tree {
     fn new(name: &str) -> Self {
-        let d = std::env::temp_dir().join(format!("huitai-clis-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(d.join("home")).unwrap();
-        Self {
-            root: fs::canonicalize(&d).unwrap(),
-        }
+        let root = TestDir::new(name).canonical();
+        fs::create_dir_all(root.join("home")).unwrap();
+        Self { root }
     }
 
     fn home(&self) -> PathBuf {
@@ -68,17 +68,6 @@ impl Tree {
             home: self.home(),
             npm_prefix: npm_prefix.map(|p| self.p(p)),
         }
-    }
-}
-
-impl Drop for Tree {
-    fn drop(&mut self) {
-        // 不可写的那个测试改过权限，删之前改回来。
-        let _ = std::process::Command::new("chmod")
-            .args(["-R", "u+w"])
-            .arg(&self.root)
-            .status();
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 

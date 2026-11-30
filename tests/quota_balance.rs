@@ -1,6 +1,8 @@
 //! 余额渠道的集成测试：本机假 HTTP 服务（127.0.0.1）扮演各家接口，真用 curl 请求，不对外发任何请求。
 //! 密钥放在临时家目录的假 pi / Hermes 配置和假环境变量里（都是编的）。
 
+mod test_dir;
+
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -14,6 +16,7 @@ use huitai::core::{Account, Vendor};
 use huitai::quota::{
     BalanceReader, BalanceReport, BalanceRow, BalanceValue, Found, Provider, defaults, find,
 };
+use test_dir::TestDir;
 
 /// 2026-11-20T12:00:00Z。
 const NOW: u64 = 1_795_176_000;
@@ -115,14 +118,12 @@ const P_OPENROUTER: &str = "/openrouter.ai/api/v1/key";
 const P_KIMI: &str = "/api.kimi.com/coding/v1/usages";
 
 struct Sandbox {
-    root: PathBuf,
+    root: TestDir,
 }
 
 impl Sandbox {
     fn new(name: &str) -> Self {
-        let root =
-            std::env::temp_dir().join(format!("huitai-balance-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = TestDir::new(name);
         fs::create_dir_all(root.join("home/.pi/agent")).unwrap();
         fs::create_dir_all(root.join("home/.hermes")).unwrap();
         fs::create_dir_all(root.join("data")).unwrap();
@@ -190,12 +191,6 @@ impl Sandbox {
 
     fn reader(&self, fake: &Fake, now: u64) -> BalanceReader {
         BalanceReader::new(self.data(), at(now)).with_origin(fake.origin.clone())
-    }
-}
-
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 

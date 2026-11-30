@@ -3,6 +3,7 @@
 
 mod host_support;
 mod sources_common;
+mod test_dir;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,7 +17,8 @@ use huitai::host::{self, AttachMsg, Attachment, HostedInfo, Request, Response, S
 use huitai::index::{Edit, Index};
 use huitai::sources::{self, Trash};
 use serde_json::Value;
-use sources_common::{copy_tree, fixture, temp_dir};
+use sources_common::{copy_tree, fixture};
+use test_dir::TestDir;
 
 const LOGIN: &str = "11111111-aaaa-4aaa-8aaa-111111111111";
 const DEPLOY: &str = "22222222-bbbb-4bbb-8bbb-222222222222";
@@ -35,8 +37,8 @@ fn claude(at: &str, user: &str, reply: &str) -> String {
 }
 
 /// 假家目录：Claude 两条（LOGIN 较新），pi 的 fixtures。还没建索引。
-fn home(name: &str) -> PathBuf {
-    let home = temp_dir(name);
+fn home(name: &str) -> TestDir {
+    let home = TestDir::new(name);
     fill(&home);
     home
 }
@@ -291,7 +293,7 @@ fn empty_results_are_empty_array_or_empty_stdout() {
     );
 
     // 建过索引但一条对话都没有。
-    let bare = temp_dir("cli-query-empty-bare");
+    let bare = TestDir::new("cli-query-empty-bare");
     build_index_without_sessions(&bare);
     assert!(json(&ai(&bare, &["list", "--json"])).is_empty());
     let out = ai(&bare, &["list"]);
@@ -413,7 +415,7 @@ fn start(home: &Home, vendor: Vendor, id: &str) -> Attachment {
         id: id.clone(),
         vendor,
         project: "shop".to_owned(),
-        cwd: home.home.clone(),
+        cwd: home.home.to_path_buf(),
         command: ECHO.to_owned(),
     };
     assert_eq!(

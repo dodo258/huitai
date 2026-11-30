@@ -3,6 +3,7 @@
 //! 标签页连着且在前台时不提醒：用真的 `ai attach` 跑在一个假的外层终端里，往它的输入写焦点上报。
 
 mod host_support;
+mod test_dir;
 
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
@@ -40,7 +41,7 @@ fn register(home: &Home, id: &str, script: &str) -> SessionId {
         id: id.clone(),
         vendor: Vendor::Claude,
         project: "demo".to_owned(),
-        cwd: home.home.clone(),
+        cwd: home.home.to_path_buf(),
         command: script.to_owned(),
     };
     assert_eq!(

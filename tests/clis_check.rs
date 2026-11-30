@@ -1,6 +1,7 @@
 //! 查各家 CLI 最新版：本地假 HTTP 服务测解析、超时、失败不报、20 小时缓存、换装法作废缓存、GitHub 带 ETag。
 
 mod clis_support;
+mod test_dir;
 
 use std::fs;
 use std::net::TcpListener;
@@ -11,13 +12,7 @@ use clis_support::Fake;
 
 use huitai::clis::{Bases, CACHE_FILE, CHECK_EVERY, Install, Manager, Method, check};
 use huitai::core::Vendor;
-
-fn temp_dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("huitai-clis-check-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
-    d
-}
+use test_dir::TestDir;
 
 fn install(vendor: Vendor, method: Method, version: &str) -> Install {
     Install {
@@ -70,7 +65,7 @@ fn parses_every_feed_from_the_server() {
         200,
         r#"{"tag_name":"v0.23.3"}"#,
     );
-    let dir = temp_dir("feeds");
+    let dir = TestDir::new("feeds");
     let installs = vec![
         install(Vendor::Claude, Method::Native, "2.1.330"),
         npm(Vendor::Codex, "@openai/codex", "0.171.0"),
@@ -118,7 +113,7 @@ fn caches_for_twenty_hours_and_per_install_method() {
     let fake = Fake::start();
     let path = "/@openai/codex/latest";
     fake.route(path, 200, r#"{"version":"0.172.0"}"#);
-    let dir = temp_dir("cache");
+    let dir = TestDir::new("cache");
     let bases = Bases::at(&fake.origin);
     let run = |now| {
         check(
@@ -155,7 +150,7 @@ fn caches_for_twenty_hours_and_per_install_method() {
 fn failures_are_quiet_and_keep_the_last_answer() {
     let fake = Fake::start();
     let path = "/@google/gemini-cli/latest";
-    let dir = temp_dir("fail");
+    let dir = TestDir::new("fail");
     let bases = Bases::at(&fake.origin);
     let gemini = || vec![npm(Vendor::Gemini, "@google/gemini-cli", "0.70.0")];
 
@@ -189,7 +184,13 @@ fn failures_are_quiet_and_keep_the_last_answer() {
     let closed = TcpListener::bind("127.0.0.1:0").unwrap();
     let nobody = format!("http://{}", closed.local_addr().unwrap());
     drop(closed);
-    let s = check(&temp_dir("nobody"), gemini(), NOW, &Bases::at(&nobody), T);
+    let s = check(
+        &TestDir::new("nobody"),
+        gemini(),
+        NOW,
+        &Bases::at(&nobody),
+        T,
+    );
     assert_eq!(s[0].latest, None);
 
     // 缓存文件坏了：当作没查过，照常查。
@@ -207,7 +208,7 @@ fn slow_server_times_out() {
     fake.route("/@openai/codex/latest", 0, "");
     let started = Instant::now();
     let s = check(
-        &temp_dir("timeout"),
+        &TestDir::new("timeout"),
         vec![npm(Vendor::Codex, "@openai/codex", "0.171.0")],
         NOW,
         &Bases::at(&fake.origin),
@@ -226,7 +227,7 @@ fn github_feeds_send_the_etag_back() {
     let fake = Fake::start();
     let path = "/repos/openai/codex/releases/latest";
     fake.route_etag(path, 200, r#"{"tag_name":"rust-v0.172.0"}"#, "W/\"abc\"");
-    let dir = temp_dir("etag");
+    let dir = TestDir::new("etag");
     let bases = Bases::at(&fake.origin);
     let codex = || vec![install(Vendor::Codex, Method::Native, "0.171.0")];
     assert_eq!(
@@ -242,7 +243,7 @@ fn github_feeds_send_the_etag_back() {
     // 别的数据源不带 ETag。
     let npm_path = "/@openai/codex/latest";
     fake.route_etag(npm_path, 200, r#"{"version":"0.172.0"}"#, "\"n1\"");
-    let dir = temp_dir("etag-npm");
+    let dir = TestDir::new("etag-npm");
     let n = || vec![npm(Vendor::Codex, "@openai/codex", "0.171.0")];
     check(&dir, n(), NOW, &bases, T);
     check(&dir, n(), next, &bases, T);
@@ -252,7 +253,7 @@ fn github_feeds_send_the_etag_back() {
 #[test]
 fn unknown_methods_and_unparsable_versions_are_not_new() {
     let fake = Fake::start();
-    let dir = temp_dir("unknown");
+    let dir = TestDir::new("unknown");
     let s = check(
         &dir,
         vec![install(Vendor::Claude, Method::Unknown, "2.1.0")],
@@ -277,7 +278,7 @@ fn unknown_methods_and_unparsable_versions_are_not_new() {
 fn remembers_when_a_version_was_first_seen() {
     let fake = Fake::start();
     fake.route("/@openai/codex/latest", 200, r#"{"version":"0.172.0"}"#);
-    let dir = temp_dir("seen");
+    let dir = TestDir::new("seen");
     let bases = Bases::at(&fake.origin);
     let codex = || vec![npm(Vendor::Codex, "@openai/codex", "0.171.0")];
     let seen = |now| check(&dir, codex(), now, &bases, T)[0].seen_at;
@@ -303,5 +304,4 @@ fn remembers_when_a_version_was_first_seen() {
     .unwrap();
     assert_eq!(seen(NOW + 5), Some(NOW + 5));
     assert_eq!(seen(NOW + 50), Some(NOW + 5), "记下后不再变");
-    let _ = fs::remove_dir_all(&dir);
 }

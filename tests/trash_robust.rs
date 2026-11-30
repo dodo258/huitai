@@ -1,6 +1,8 @@
 //! 回收站不丢数据：同名冲突各占一条、恢复绝不覆盖原处已有的东西、权限不足原文件还在。
 //! 中途失败（磁盘满、跨卷、移回也失败）用假的改名注入，在 src/sources/trash.rs 的单元测试里。
 
+mod test_dir;
+
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
@@ -8,18 +10,12 @@ use std::path::PathBuf;
 
 use huitai::core::Vendor;
 use huitai::sources::Trash;
-
-fn temp_dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("huitai-trash-it-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
-    d
-}
+use test_dir::TestDir;
 
 /// 同一条对话连删很多次（同一毫秒里也有）：每次一条，清单不互相覆盖，全都能恢复。
 #[test]
 fn rapid_trashes_of_same_id_all_survive() {
-    let d = temp_dir("rapid");
+    let d = TestDir::new("rapid");
     let trash = Trash::new(d.join("trash"));
     let files: Vec<PathBuf> = (0..30)
         .map(|i| {
@@ -47,7 +43,7 @@ fn rapid_trashes_of_same_id_all_survive() {
 /// 原处现在是一个断掉的符号链接（或空目录）：恢复报「已存在」，不把它替换掉。
 #[test]
 fn restore_does_not_replace_dangling_link_or_empty_dir() {
-    let d = temp_dir("noclobber");
+    let d = TestDir::new("noclobber");
     let trash = Trash::new(d.join("trash"));
     let file = d.join("s.jsonl");
     fs::write(&file, "原文").unwrap();
@@ -85,7 +81,7 @@ fn permission_denied_keeps_original() {
     if unsafe { libc::geteuid() } == 0 {
         return; // root 不受目录权限限制。
     }
-    let d = temp_dir("perm");
+    let d = TestDir::new("perm");
     let dir = d.join("proj");
     fs::create_dir_all(&dir).unwrap();
     let file = dir.join("s.jsonl");

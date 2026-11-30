@@ -102,13 +102,7 @@ fn with_path(e: io::Error, path: &Path) -> io::Error {
 mod tests {
     use super::*;
     use crate::core::Vendor;
-
-    fn dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("huitai-int-{}-{tag}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d
-    }
+    use crate::test_dir::TestDir;
 
     fn rec(id: &str, at: u64) -> RunRecord {
         RunRecord {
@@ -126,7 +120,7 @@ mod tests {
 
     #[test]
     fn save_load_round_trips_and_empty_removes_file() {
-        let d = dir("rt");
+        let d = TestDir::new("rt");
         let p = running_path(&d);
         let r = records(&[rec("a", 1), rec("b", 2)]);
         save(&p, &r).unwrap();
@@ -135,12 +129,11 @@ mod tests {
         save(&p, &Records::new()).unwrap();
         assert!(!p.exists());
         assert!(load(&p).unwrap().is_empty());
-        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
     fn take_over_moves_running_into_interrupted() {
-        let d = dir("take");
+        let d = TestDir::new("take");
         save(
             &interrupted_path(&d),
             &records(&[rec("old", 1), rec("a", 1)]),
@@ -154,13 +147,12 @@ mod tests {
         assert!(!running_path(&d).exists());
         // 再启动一次（中间没有对话在跑）：不新增。
         assert_eq!(take_over(&d).unwrap(), got);
-        fs::remove_dir_all(&d).unwrap();
     }
 
     /// 别的版本写的记录：多出来的字段忽略，读不懂的单条跳过，其余照读。
     #[test]
     fn records_from_other_versions_are_readable() {
-        let d = dir("compat");
+        let d = TestDir::new("compat");
         let p = running_path(&d);
         fs::write(
             &p,
@@ -178,15 +170,13 @@ mod tests {
         );
         assert_eq!(got[&SessionId::from("a")].vendor, Vendor::Claude);
         assert_eq!(got[&SessionId::from("c")].started_at, 9);
-        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
     fn broken_running_file_does_not_block_start() {
-        let d = dir("broken");
+        let d = TestDir::new("broken");
         fs::write(running_path(&d), "{not json").unwrap();
         assert!(take_over(&d).unwrap().is_empty());
         assert!(!running_path(&d).exists());
-        fs::remove_dir_all(&d).unwrap();
     }
 }

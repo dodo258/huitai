@@ -1740,6 +1740,7 @@ mod tests {
     use super::*;
     use crate::sources::codex::id_created as codex_id_created;
     use crate::sources::{antigravity, created_at as id_created, hermes};
+    use crate::test_dir::TestDir;
     use crate::ui::claims::CLAIMS_FILE;
 
     fn base(program: &str) -> Command {
@@ -2007,8 +2008,7 @@ mod tests {
 
     #[test]
     fn stamp_sees_wal_next_to_the_file() {
-        let dir = std::env::temp_dir().join(format!("huitai-stamp-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new("stamp");
         let db = dir.join("state.db");
         std::fs::write(&db, b"x").unwrap();
         let before = stamp(&sources::with_wal(&db));
@@ -2019,15 +2019,13 @@ mod tests {
             stamp(&sources::with_wal(&dir.join("gone.jsonl"))),
             [None, None]
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 对话都在一个库里的几家：会话路径是空的（Hermes、OpenCode）或是产物目录（Antigravity），
     /// 「此刻」要看库和它的 WAL 才知道有新回复。
     #[test]
     fn database_sessions_moment_follows_their_database() {
-        let dir = std::env::temp_dir().join(format!("huitai-moment-db-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::new("moment-db");
         let trash = || Trash::new(dir.join("trash"));
         let cases: [(Box<dyn Source>, PathBuf, PathBuf); 3] = [
             (
@@ -2079,7 +2077,6 @@ mod tests {
                 src.vendor()
             );
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2678,7 +2675,7 @@ mod tests {
     /// 不用等下次补取托管列表；没变不重读。
     #[test]
     fn claims_file_change_is_read_once_and_adopted() {
-        let dir = tabs_dir("claims-stamp");
+        let dir = TestDir::new("claims-stamp");
         let now = SystemTime::now();
         let mut stamp = ClaimsStamp::default();
         let mut mine = Claims::default();
@@ -2716,7 +2713,6 @@ mod tests {
         assert!(stamp.reload(&dir, now).unwrap().is_some());
         std::fs::remove_file(dir.join(CLAIMS_FILE)).unwrap();
         assert_eq!(stamp.reload(&dir, now).unwrap(), Some(HashMap::new()));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 审计 v0.1.4 第 7 条（中断记录那半）：v0.1.3 记的原生 id 对到工作账号那条带前缀的；对不上唯一一条不列。
@@ -2766,14 +2762,14 @@ mod tests {
     /// 审计 v0.1.4 第 12 条：几个会话台同时各存各的认领，一条都不丢；旧记录读不出来就报错、原文件不动。
     #[test]
     fn concurrent_claim_saves_keep_every_entry_and_bad_file_is_not_overwritten() {
-        let dir = tabs_dir("claims-lock");
+        let dir = TestDir::new("claims-lock");
         let ms = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
             .as_millis();
         let writers: Vec<_> = (0..8)
             .map(|w| {
-                let dir = dir.clone();
+                let dir = dir.to_path_buf();
                 thread::spawn(move || {
                     for i in 0..20 {
                         let (temp, b) = claim_at(ms, w * 20 + i);
@@ -2801,7 +2797,6 @@ mod tests {
             std::fs::read_to_string(dir.join(CLAIMS_FILE)).unwrap(),
             "{坏了"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 假终端：`open` 按 `fail` 成败，`focus` 一律说标签页不在了。
@@ -2824,20 +2819,13 @@ mod tests {
         }
     }
 
-    fn tabs_dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("huitai-rt-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
-
     /// 审计第 6 条（会话台那半）：开标签页失败要撤掉这次的托管登记；开成了、或开了只是记录没存下，都不撤。
     #[test]
     fn failed_tab_open_undoes_the_registration() {
         use std::os::unix::fs::PermissionsExt;
         let id = SessionId::from("s1");
         let cmd = base("ai");
-        let dir = tabs_dir("undo");
+        let dir = TestDir::new("undo");
         let path = dir.join("tabs.json");
         let undone = Cell::new(0);
         let undo = || {
@@ -2898,15 +2886,13 @@ mod tests {
             err.contains("自动化授权") && err.contains("守护进程不在"),
             "{err}"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 进程内起一个守护进程（数据目录在 /tmp 下，socket 路径不能太长），配一个开标签页用假终端的动作线程。
-    fn test_worker(name: &str, fail_open: bool) -> (Worker, PathBuf) {
-        let dir = PathBuf::from(format!("/tmp/htr-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        (worker_in(&dir, fail_open), dir)
+    fn test_worker(name: &str, fail_open: bool) -> (TestDir, Worker) {
+        let dir = TestDir::short(name);
+        let w = worker_in(&dir, fail_open);
+        (dir, w)
     }
 
     fn worker_in(dir: &Path, fail_open: bool) -> Worker {
@@ -2940,7 +2926,7 @@ mod tests {
     /// 审计第 6 条（会话台那半）：n、⏎ 开标签页失败时撤掉本次登记；之前就托管着的不动。
     #[test]
     fn failed_tab_leaves_no_registration_behind() {
-        let (w, dir) = test_worker("tab", true);
+        let (dir, w) = test_worker("tab", true);
         assert!(w.new_session(Vendor::Pi, &dir).is_err());
         assert!(w.open(&pi_entry("p1", &dir)).is_err());
         assert_eq!(hosted_ids(&w), Vec::<SessionId>::new());
@@ -2950,7 +2936,7 @@ mod tests {
             id: SessionId::from("p2"),
             vendor: Vendor::Pi,
             project: "demo".to_owned(),
-            cwd: dir.clone(),
+            cwd: dir.to_path_buf(),
             command: "true".to_owned(),
         };
         assert_eq!(
@@ -2959,20 +2945,17 @@ mod tests {
         );
         assert!(w.open(&pi_entry("p2", &dir)).is_err());
         assert_eq!(hosted_ids(&w), vec![SessionId::from("p2")]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 审计第 8 条（会话台那半）：R 开出标签页不等于恢复了；CLI 没真起来前，被中断记录要留着还能再按 R。
     #[test]
     fn resume_keeps_interrupted_record_until_the_cli_starts() {
-        let dir = PathBuf::from(format!("/tmp/htr-{}-resume", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::short("resume");
         let rec = RunRecord {
             id: SessionId::from("p1"),
             vendor: Vendor::Pi,
             project: "demo".to_owned(),
-            cwd: dir.clone(),
+            cwd: dir.to_path_buf(),
             started_at: 1,
         };
         let records = host::interrupt::Records::from([(rec.id.clone(), rec.clone())]);
@@ -2985,15 +2968,12 @@ mod tests {
         assert_eq!(msg, "已在 1 个新标签页接着做");
         // 标签页「开了」，但没有 attach 来、CLI 没起来：还在被中断里。
         assert_eq!(interrupted_list(&dir).unwrap(), vec![rec]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 审计 v0.1.3 第 04 条：Kimi 带不进话、OpenCode 1.x 只填进输入框，不能算进「已在 N 个新标签页接着做」。
     #[test]
     fn resume_reports_what_each_vendor_did_with_the_message() {
-        let dir = PathBuf::from(format!("/tmp/htr-{}-deliver", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::short("deliver");
         let w = worker_in(&dir, false);
         let with = |vendor: Vendor, id: &str| {
             let mut e = pi_entry(id, &dir);
@@ -3013,18 +2993,17 @@ mod tests {
             "开了 3 个新标签页：1 个接着做了，1 个话已填好、要按回车（OpenCode），\
              1 个带不进话、要自己输入（Kimi Code）"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 撞额度到点自动继续：还托管着的先结束、等它从守护进程里没了，再带「继续」重新登记、开标签页，记下这次上限。
     #[test]
     fn auto_continue_replaces_the_stuck_process_and_records_it() {
-        let (w, dir) = test_worker("auto", false);
+        let (dir, w) = test_worker("auto", false);
         let spec = SpawnSpec {
             id: SessionId::from("p1"),
             vendor: Vendor::Pi,
             project: "demo".to_owned(),
-            cwd: dir.clone(),
+            cwd: dir.to_path_buf(),
             command: "旧的进程".to_owned(),
         };
         assert_eq!(
@@ -3041,10 +3020,8 @@ mod tests {
         let notes = std::fs::read_to_string(dir.join("index/annotations.json")).unwrap();
         assert!(notes.contains(r#""continued": 1795410060"#), "{notes}");
 
-        let _ = std::fs::remove_dir_all(&dir);
-
         // 不托管的（闲置收回过）直接开；标签页没开成：报错、撤掉登记、不记「继续过」，下次还能再试。
-        let (w, dir) = test_worker("auto-fail", true);
+        let (dir, w) = test_worker("auto-fail", true);
         assert!(
             w.auto_continue(&pi_entry("p1", &dir), &SessionId::from("p1"), 1)
                 .is_err()
@@ -3052,7 +3029,6 @@ mod tests {
         assert_eq!(hosted_ids(&w), Vec::<SessionId>::new());
         let notes = std::fs::read_to_string(dir.join("index/annotations.json")).unwrap_or_default();
         assert!(!notes.contains("continued"), "{notes}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -492,6 +492,7 @@ fn unix_secs() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     #[test]
     fn rename_trims_and_blank_clears() {
@@ -523,9 +524,7 @@ mod tests {
     /// `annotations.json`（0.1.3 还认它，同时开着的旧版看得到）。
     #[test]
     fn qwen_notes_from_old_versions_load_and_are_kept() {
-        let dir = std::env::temp_dir().join(format!("huitai-notes-qwen-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new("notes-qwen");
         fs::write(
             dir.join(FILE_NAME),
             r#"{"version":1,"notes":[{"vendor":"qwen","id":"q1","pinned":true,"title":"旧标注"},{"vendor":"claude","id":"c1","archived":true}]}"#,
@@ -552,18 +551,15 @@ mod tests {
                 .and_then(|n| n.title.as_deref()),
             Some("旧标注")
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// 审计第 10 条：几个会话台同时改不同对话的标注，谁的都不能丢（读改写整段持锁）。
     #[test]
     fn concurrent_edits_from_separate_boards_are_all_kept() {
-        let dir = std::env::temp_dir().join(format!("huitai-notes-race-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new("notes-race");
         let threads: Vec<_> = (0..6)
             .map(|n| {
-                let dir = dir.clone();
+                let dir = dir.to_path_buf();
                 thread::spawn(move || {
                     // 每个线程一份自己的 Notes，等于一个会话台进程。
                     let (mut notes, _) = Notes::load(&dir).unwrap();
@@ -581,6 +577,5 @@ mod tests {
         let (notes, problem) = Notes::load(&dir).unwrap();
         assert_eq!(problem, None);
         assert_eq!(notes.state.map.len(), 60);
-        let _ = fs::remove_dir_all(&dir);
     }
 }

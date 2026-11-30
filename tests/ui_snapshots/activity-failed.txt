@@ -1,4 +1,4 @@
-  会话台  ◐3 在跑  ◆3 待处理   ✻ │ ◎ │ π pi │ ☤ │ K │ ✦ │ ⌬ │ A          额度  今天 123.5 万 token  本机统计 · 2 分钟前
+  会话台  ◐3 ◆3   Claude │ Codex │ π pi │ Hermes │ Kimi │ Gemini │ OpenCode │ Antigravity      额度 今天 123.5 万 token
     项目                                             状态  对话       最近    失败 · 被打断
 1 ▾ blog                                                      2
 ▎     RSS 初稿                                     ✗ 失败        12 分钟前    RSS 初稿

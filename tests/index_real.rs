@@ -2,12 +2,15 @@
 //! 缓存和标注放临时目录，不碰真实数据目录。
 //! 默认不跑：`cargo test --release --test index_real -- --ignored --nocapture`。
 
+mod test_dir;
+
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use huitai::core::Vendor;
 use huitai::index::{Index, Update};
 use huitai::sources::{Trash, default_sources};
+use test_dir::TestDir;
 
 fn ms(d: Duration) -> String {
     format!("{:.1} ms", d.as_secs_f64() * 1000.0)
@@ -17,8 +20,7 @@ fn ms(d: Duration) -> String {
 #[ignore = "读本机真实会话目录，手动跑"]
 fn measure_real_dirs() {
     let home = PathBuf::from(std::env::var_os("HOME").expect("需要 HOME"));
-    let data = std::env::temp_dir().join(format!("huitai-index-real-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&data);
+    let data = TestDir::new("index-real");
     let trash = || Trash::new(data.join("trash"));
     let open = || Index::open(&data, default_sources(&home, trash())).unwrap();
 
@@ -134,6 +136,4 @@ fn measure_real_dirs() {
             ms(t.elapsed())
         );
     }
-
-    let _ = std::fs::remove_dir_all(&data);
 }

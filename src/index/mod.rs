@@ -810,20 +810,17 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
     use std::os::unix::fs::PermissionsExt;
 
     /// 审计第 12 条：数据目录已经在、权限过宽（备份恢复、手动改过），打开缓存前收回到 0700。
     #[test]
     fn open_tightens_an_existing_wide_open_data_dir() {
-        let dir = std::env::temp_dir().join(format!("huitai-index-perm-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new("index-perm");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let index = Index::open(&dir, Vec::new()).unwrap();
+        let _index = Index::open(&dir, Vec::new()).unwrap();
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
-        drop(index);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

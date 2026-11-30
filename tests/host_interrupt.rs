@@ -2,12 +2,14 @@
 //! 自己正常退出的、被结束的、登记了没启动的都不算。
 
 mod host_support;
+mod test_dir;
 
 use std::time::{Duration, Instant};
 
 use host_support::{Home, TestHost, WAIT, fake_env};
 use huitai::core::{SessionId, Vendor};
 use huitai::host::{self, Daemon, HostEvent, Request, Response, RunRecord, SpawnSpec, interrupt};
+use test_dir::TestDir;
 
 fn spawn(home: &Home, id: &str, vendor: Vendor, command: &str) -> SessionId {
     let id = SessionId::from(id);
@@ -15,7 +17,7 @@ fn spawn(home: &Home, id: &str, vendor: Vendor, command: &str) -> SessionId {
         id: id.clone(),
         vendor,
         project: "proj".to_owned(),
-        cwd: home.home.clone(),
+        cwd: home.home.to_path_buf(),
         command: command.to_owned(),
     };
     assert_eq!(
@@ -106,7 +108,7 @@ fn kill9_then_restart_marks_running_conversations_interrupted() {
     let list = interrupted(&home);
     assert_eq!(ids(&list), ["a-busy", "b-busy"]);
     assert_eq!(list[1].vendor, Vendor::Codex);
-    assert_eq!(list[1].cwd, home.home);
+    assert_eq!(list[1].cwd, &*home.home);
     assert!(list[0].started_at > 0);
     // 新守护进程里没有在跑的对话，running.json 已清空。
     assert!(!host::interrupt::running_path(&home.data).exists());
@@ -150,14 +152,12 @@ fn kill9_then_restart_marks_running_conversations_interrupted() {
 #[test]
 fn reopened_interrupted_conversation_that_dies_at_once_stays_interrupted() {
     // 上一个守护进程断电时留下两条在跑记录，这一个启动时认成被中断（进程内起，不用真的 kill -9）。
-    let dir = std::path::PathBuf::from(format!("/tmp/hti8-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::short("int8");
     let record = |id: &str| RunRecord {
         id: SessionId::from(id),
         vendor: Vendor::Claude,
         project: "proj".to_owned(),
-        cwd: dir.clone(),
+        cwd: dir.to_path_buf(),
         started_at: 1,
     };
     let left: interrupt::Records = ["dies", "works"]

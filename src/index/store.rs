@@ -778,6 +778,7 @@ pub(crate) fn vendor_key(v: Vendor) -> &'static str {
 mod tests {
     use super::*;
     use crate::core::SessionId;
+    use crate::test_dir::TestDir;
 
     fn session(count: usize) -> Session {
         Session {
@@ -812,9 +813,7 @@ mod tests {
     /// 只有一个词命中的对话不算；一条对话只出现一次。
     #[test]
     fn every_term_may_hit_a_different_part() {
-        let dir = std::env::temp_dir().join(format!("huitai-store-and-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new("store-and");
         let mut conn = open(&dir).unwrap();
         let mut other = session(1);
         other.id = SessionId::from("b");
@@ -865,15 +864,12 @@ mod tests {
                 .is_empty()
         );
         drop(conn);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// 旧版读文件期间新版先写进去了：旧版那一事务里的写入、删除都不生效。
     #[test]
     fn older_parser_writes_never_replace_newer_rows() {
-        let dir = std::env::temp_dir().join(format!("huitai-store-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new("store");
         let mut conn = open(&dir).unwrap();
         let file = Path::new("/nonexistent/a.jsonl");
         let stamp = |len| Stamp { mtime_ns: 1, len };
@@ -912,6 +908,5 @@ mod tests {
         );
         assert_eq!(stamps(&conn, Vendor::Claude, "").unwrap()[file].parser, 4);
         drop(conn);
-        let _ = fs::remove_dir_all(&dir);
     }
 }

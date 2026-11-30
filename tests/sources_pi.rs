@@ -1,19 +1,22 @@
 //! pi 适配器：用 tests/fixtures/pi 的手写样例（正常、缺字段、坏行、空文件）。
 
 mod sources_common;
+mod test_dir;
 
 use std::path::{Path, PathBuf};
 
 use huitai::core::{Session, Vendor};
 use huitai::sources::{PiSource, Role, Source, Trash};
-use sources_common::{at, copy_tree, fixture, temp_dir};
+use sources_common::{at, copy_tree, fixture};
+use test_dir::TestDir;
 
 const NORMAL: &str = "aaaaaaaa-0000-4000-8000-000000000001";
 const MISSING: &str = "aaaaaaaa-0000-4000-8000-000000000002";
 const BAD_LINES: &str = "aaaaaaaa-0000-4000-8000-000000000003";
 
-fn source(root: &Path, name: &str) -> PiSource {
-    PiSource::new(root, Trash::new(temp_dir(name).join("trash")))
+/// 只读样例的用例用：回收站用不到，不落盘。
+fn source(root: &Path) -> PiSource {
+    PiSource::new(root, Trash::new("/nonexistent/trash"))
 }
 
 fn by_id(sessions: &[Session], id: &str) -> Session {
@@ -26,7 +29,7 @@ fn by_id(sessions: &[Session], id: &str) -> Session {
 
 #[test]
 fn scan_lists_sessions_and_skips_empty_file() {
-    let scan = source(&fixture("pi/sessions"), "pi-scan").scan();
+    let scan = source(&fixture("pi/sessions")).scan();
     assert!(scan.problems.is_empty(), "{:?}", scan.problems);
     let mut ids: Vec<&str> = scan.sessions.iter().map(|s| s.id.as_str()).collect();
     ids.sort();
@@ -38,10 +41,7 @@ fn scan_lists_sessions_and_skips_empty_file() {
 
 #[test]
 fn normal_session_uses_latest_name() {
-    let s = by_id(
-        &source(&fixture("pi/sessions"), "pi-normal").scan().sessions,
-        NORMAL,
-    );
+    let s = by_id(&source(&fixture("pi/sessions")).scan().sessions, NORMAL);
     assert_eq!(s.title.as_deref(), Some("博客订阅源"));
     assert_eq!(s.cwd, PathBuf::from("/Users/demo/projects/blog"));
     assert_eq!(s.git_branch, None);
@@ -51,12 +51,7 @@ fn normal_session_uses_latest_name() {
 
 #[test]
 fn missing_fields_fall_back() {
-    let s = by_id(
-        &source(&fixture("pi/sessions"), "pi-missing")
-            .scan()
-            .sessions,
-        MISSING,
-    );
+    let s = by_id(&source(&fixture("pi/sessions")).scan().sessions, MISSING);
     assert_eq!(
         s.cwd,
         PathBuf::from("/Users/demo/projects/blog"),
@@ -74,7 +69,7 @@ fn missing_fields_fall_back() {
 
 #[test]
 fn bad_lines_are_skipped() {
-    let src = source(&fixture("pi/sessions"), "pi-bad");
+    let src = source(&fixture("pi/sessions"));
     let s = by_id(&src.scan().sessions, BAD_LINES);
     assert_eq!(s.title.as_deref(), Some("坏行后面的问题"));
     assert_eq!(s.message_count, 1);
@@ -86,7 +81,7 @@ fn bad_lines_are_skipped() {
 
 #[test]
 fn preview_count_and_commands() {
-    let src = source(&fixture("pi/sessions"), "pi-preview");
+    let src = source(&fixture("pi/sessions"));
     let s = by_id(&src.scan().sessions, NORMAL);
     let p = src.load_preview(&s, 2).unwrap();
     let got: Vec<(Role, &str)> = p.iter().map(|m| (m.role, m.text.as_str())).collect();
@@ -110,7 +105,7 @@ fn preview_count_and_commands() {
 
 #[test]
 fn resume_with_message_puts_it_after_double_dash() {
-    let src = source(&fixture("pi/sessions"), "pi-msg");
+    let src = source(&fixture("pi/sessions"));
     let s = by_id(&src.scan().sessions, NORMAL);
     // 以 - 或 @ 开头的话也不能被 pi 当成选项或文件。
     let c = src.resume_with_message_cmd(&s, "-继续 @上次");
@@ -125,9 +120,9 @@ fn resume_with_message_puts_it_after_double_dash() {
 
 #[test]
 fn trash_and_restore() {
-    let root = temp_dir("pi-trash-root");
+    let root = TestDir::new("pi-trash").at("sessions");
     copy_tree(&fixture("pi/sessions"), &root);
-    let src = source(&root, "pi-trash");
+    let src = PiSource::new(&*root, Trash::new(root.with_file_name("trash")));
     let s = by_id(&src.scan().sessions, NORMAL);
     let entry = src.trash(&s).unwrap();
     assert!(!s.path.exists());
@@ -151,12 +146,12 @@ fn turn_done_reads_the_last_message() {
         r#"{"type":"session_info","id":"i1","timestamp":"2026-11-20T10:02:10.000Z","name":"测试"}"#;
 
     let check = |name: &str, lines: &[&str]| {
-        let root = temp_dir(&format!("pi-turn-{name}"));
+        let root = TestDir::new(&format!("pi-turn-{name}"));
         let dir = root.join("--Users-demo-projects-blog--");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("2026-11-20T10-00-00-000Z_aaaaaaaa-0000-4000-8000-0000000000a1.jsonl");
         std::fs::write(&path, lines.join("\n") + "\n").unwrap();
-        let src = source(&root, &format!("pi-turn-{name}-src"));
+        let src = source(&root);
         let scan = src.scan();
         assert_eq!(scan.sessions.len(), 1, "{name}: {:?}", scan.problems);
         src.turn_done(&scan.sessions[0]).unwrap()

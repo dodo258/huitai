@@ -296,6 +296,7 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+    use crate::test_dir::TestDir;
 
     /// v0.1.2 原样的类型（`git show 42a4c75:src/opener/tabs.rs`、`src/opener/mod.rs`）：整份一次解码。
     #[allow(dead_code)]
@@ -377,11 +378,8 @@ mod tests {
         }
     }
 
-    fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("huitai-tabs-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d.join("tabs.json")
+    fn temp(name: &str) -> TestDir {
+        TestDir::new(name).at("tabs.json")
     }
 
     fn ids<V>(m: &BTreeMap<SessionId, V>) -> Vec<&str> {
@@ -402,7 +400,6 @@ mod tests {
             .unwrap();
         assert_eq!(v012::read(&path).keys().collect::<Vec<_>>(), ["g"]);
         assert_eq!(ids(Tabs::load(&path).unwrap().records()), ["c", "g"]);
-        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     /// iTerm2 记录旧版不认识，放旁边那份，读回来原样。
@@ -423,7 +420,6 @@ mod tests {
         assert_eq!(v012::read(&path).keys().collect::<Vec<_>>(), ["g"]);
         let back = Tabs::load(&path).unwrap();
         assert_eq!(back.records()[&SessionId::from("i")].handle, handle);
-        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     /// 更新的版本写了认不出的终端：只跳过那一条，别的照读；写回时原样留着。
@@ -453,7 +449,6 @@ mod tests {
         let saved: BTreeMap<String, Value> =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert!(!saved.contains_key("f"));
-        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     /// 新版记在旁边那份之后，旧版又在 `tabs.json` 里记了同一条：以 `tabs.json` 的为准。
@@ -467,6 +462,5 @@ mod tests {
         fs::write(more_path(&path), serde_json::to_string(&more).unwrap()).unwrap();
         let tabs = Tabs::load(&path).unwrap();
         assert_eq!(tabs.records()[&id].handle, ghostty("g-1"));
-        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

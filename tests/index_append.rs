@@ -3,6 +3,7 @@
 //! 追加的段太多时整份重建一次。结果都和整份重读一致。
 
 mod index_common;
+mod test_dir;
 
 use std::fs;
 

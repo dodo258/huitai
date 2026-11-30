@@ -421,7 +421,9 @@ fn background_running_in_a_collapsed_group_is_mentioned() {
 fn top_bar_labels_quota_and_drops_label_when_narrow() {
     let mut app = demo_app(Vendor::Claude);
     let top = |app: &mut App, w| screen(app, w).lines().next().unwrap().to_owned();
-    assert!(top(&mut app, 120).contains("额度  5 小时"));
+    assert!(top(&mut app, 130).contains("额度  5 小时 ━"));
+    // 窄一点进度条先让给别家短名，「额度」两字和百分比还在。
+    assert!(top(&mut app, 120).contains("额度 5 小时 23%"));
     // 有某个宽度放得下额度条、放不下「额度」两字（两字最后才省，顺序见 tests/ui_seal.rs）。
     let dropped = (40..120).any(|w| {
         let t = top(&mut app, w);

@@ -3,6 +3,8 @@
 //!   当前版本的客户端照样拿到全部。
 //! - 新版在 cmux 里开过标签页之后，v0.1.2 照样读得了 `tabs.json`。
 
+mod test_dir;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
@@ -17,6 +19,7 @@ use huitai::host::protocol::{self, KIND_REQUEST, KIND_RESPONSE};
 use huitai::host::{self, Build, Daemon, Request, Response, RunRecord, SpawnSpec, interrupt};
 use huitai::opener::{Opened, Opener, Outcome, TabHandle, Tabs};
 use huitai::sources::Command;
+use test_dir::TestDir;
 
 /// v0.1.2 原样的类型（`git show 42a4c75:src/core/vendor.rs`、`src/host/protocol.rs`），
 /// 只留这里用到的应答；解码规则和旧版一致：枚举遇到不认识的名字整份失败。
@@ -147,9 +150,7 @@ fn record(id: &str, vendor: Vendor) -> RunRecord {
 
 #[test]
 fn old_client_gets_only_vendors_it_knows() {
-    let dir = PathBuf::from(format!("/tmp/hta-old-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::short("old");
     // 上一个守护进程没收尾就没了，留下两家在跑的对话：起来后它们进「被中断」。
     let running: BTreeMap<SessionId, RunRecord> = [
         record("cut-claude", Vendor::Claude),
@@ -196,7 +197,6 @@ fn old_client_gets_only_vendors_it_knows() {
         Response::Interrupted(list) => assert_eq!(list.len(), 2, "{list:?}"),
         other => panic!("Interrupted 应答不对：{other:?}"),
     }
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// 依次交出这些标签页的假终端。
@@ -214,8 +214,7 @@ impl Opener for Handing {
 /// 审计 v0.1.3 第 06 条：v0.1.3 把 cmux 记录写进 `tabs.json`，v0.1.2 整份读不了。
 #[test]
 fn old_client_reads_tabs_after_cmux_tab_opened() {
-    let dir = std::env::temp_dir().join(format!("huitai-old-tabs-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+    let dir = TestDir::new("old-tabs").at("data");
     let path = dir.join("tabs.json");
     let term = Handing(RefCell::new(vec![
         TabHandle::Cmux {
@@ -229,7 +228,7 @@ fn old_client_reads_tabs_after_cmux_tab_opened() {
     let cmd = Command {
         program: "ai".to_owned(),
         args: vec!["attach".to_owned()],
-        cwd: dir.clone(),
+        cwd: dir.to_path_buf(),
     };
     let mut tabs = Tabs::load(&path).unwrap();
     for id in ["c", "g"] {
@@ -248,5 +247,4 @@ fn old_client_reads_tabs_after_cmux_tab_opened() {
     tabs.forget(&SessionId::from("c")).unwrap();
     assert!(!dir.join("tabs-more.json").exists());
     assert_eq!(ids(&Tabs::load(&path).unwrap()), ["g"]);
-    fs::remove_dir_all(&dir).unwrap();
 }

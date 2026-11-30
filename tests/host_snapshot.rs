@@ -1,6 +1,7 @@
 //! 实时预览用的画面快照：只读、和终端状态机一致、不影响正接着的标签页。
 
 mod host_support;
+mod test_dir;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -45,7 +46,7 @@ fn snapshot_matches_screen_while_output_streams_and_attached_tab_is_untouched() 
     let taken = Arc::new(AtomicUsize::new(0));
     let hammer = {
         let (dir, id, stop, taken) = (
-            host.dir.clone(),
+            host.dir.to_path_buf(),
             id.clone(),
             Arc::clone(&stop),
             Arc::clone(&taken),

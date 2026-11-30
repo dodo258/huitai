@@ -3,6 +3,7 @@
 //! 较新版本的库（tests/fixtures/hermes/display.sql）另测：带图片的消息、压缩后的历史、坏时间、改标题和原地改正文。
 
 mod sources_common;
+mod test_dir;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,8 @@ use std::path::{Path, PathBuf};
 use huitai::core::{Session, Vendor};
 use huitai::index::Index;
 use huitai::sources::{HermesSource, Part, Role, Source, Trash};
-use sources_common::{at, build_db, fixture, temp_dir};
+use sources_common::{at, build_db, fixture};
+use test_dir::TestDir;
 
 const TUI: &str = "20261120_101500_a1b2c3";
 const OLD_CLI: &str = "20261121_080000_b2c3d4";
@@ -23,12 +25,12 @@ const COMPACTED: &str = "20261122_100000_bb0002";
 const BAD_TIME: &str = "20261122_110000_cc0003";
 const EDITED: &str = "20261122_120000_dd0004";
 
-fn setup(name: &str) -> (PathBuf, HermesSource) {
+fn setup(name: &str) -> (TestDir, HermesSource) {
     setup_from(name, "hermes/state.sql")
 }
 
-fn setup_from(name: &str, sql: &str) -> (PathBuf, HermesSource) {
-    let base = temp_dir(name);
+fn setup_from(name: &str, sql: &str) -> (TestDir, HermesSource) {
+    let base = TestDir::new(name);
     let root = base.join("hermes");
     fs::create_dir_all(&root).unwrap();
     build_db(
@@ -48,7 +50,7 @@ fn by_id<'a>(sessions: &'a [Session], id: &str) -> &'a Session {
 
 #[test]
 fn lists_only_local_conversations() {
-    let (_, src) = setup("hermes-scan");
+    let (_base, src) = setup("hermes-scan");
     let scan = src.scan();
     assert!(scan.problems.is_empty(), "{:?}", scan.problems);
     let mut ids: Vec<&str> = scan.sessions.iter().map(|s| s.id.as_str()).collect();
@@ -90,7 +92,7 @@ fn lists_only_local_conversations() {
 
 #[test]
 fn preview_and_transcript() {
-    let (_, src) = setup("hermes-preview");
+    let (_base, src) = setup("hermes-preview");
     let scan = src.scan();
     let tui = by_id(&scan.sessions, TUI);
 
@@ -138,7 +140,7 @@ fn preview_and_transcript() {
 
 #[test]
 fn resume_and_new_commands() {
-    let (_, src) = setup("hermes-cmd");
+    let (_base, src) = setup("hermes-cmd");
     let scan = src.scan();
     let tui = by_id(&scan.sessions, TUI);
     let r = src.resume_cmd(tui);
@@ -172,7 +174,7 @@ fn search_hits_title_and_body() {
 
 #[test]
 fn trash_only_hides() {
-    let (_, src) = setup("hermes-trash");
+    let (_base, src) = setup("hermes-trash");
     let scan = src.scan();
     let entry = src.trash(by_id(&scan.sessions, OLD_CLI)).unwrap();
     assert!(src.scan().sessions.iter().all(|s| s.id.as_str() != OLD_CLI));
@@ -182,7 +184,7 @@ fn trash_only_hides() {
 
 #[test]
 fn missing_or_broken_db() {
-    let base = temp_dir("hermes-missing");
+    let base = TestDir::new("hermes-missing");
     let src = HermesSource::new(base.join("nope"), Trash::new(base.join("trash")));
     let scan = src.scan();
     assert!(scan.sessions.is_empty() && scan.problems.is_empty());
@@ -210,7 +212,7 @@ fn only_db_and_wal_changes_affect_the_list() {
 
 #[test]
 fn moment_from_last_turn() {
-    let (_, src) = setup("hermes-moment");
+    let (_base, src) = setup("hermes-moment");
     let scan = src.scan();
     let m = src.load_moment(by_id(&scan.sessions, TUI)).unwrap();
     assert_eq!(m.tool, None, "工具调用都有返回");
@@ -362,7 +364,7 @@ fn compacted_history_stays_visible_once() {
 /// 正常的最后时间。坏时间当没有，别的对话照常列。
 #[test]
 fn unrepresentable_times_are_dropped_before_max() {
-    let (_, src) = setup_from("hermes-badtime", "hermes/display.sql");
+    let (_base, src) = setup_from("hermes-badtime", "hermes/display.sql");
     let scan = src.scan();
     assert!(scan.problems.is_empty(), "{:?}", scan.problems);
     assert_eq!(scan.sessions.len(), 4);

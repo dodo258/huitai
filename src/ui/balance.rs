@@ -15,7 +15,8 @@ use super::app::App;
 use super::text::{ago, truncate, width};
 use super::theme::Theme;
 use super::view::{
-    QUOTA_ALERT, QUOTA_WARN, between_bars, bold, centered, fg, fill, reset_note, row, sp, tokens,
+    QUOTA_ALERT, QUOTA_WARN, QuotaCut, between_bars, bold, centered, fg, fill, reset_note, row, sp,
+    tokens,
 };
 use crate::core::{Account, QuotaValue, QuotaWindow, SessionState, Vendor};
 use crate::quota::{self, Balance, BalanceRow, BalanceValue, Money, OriginAccount};
@@ -431,19 +432,17 @@ pub fn plain(v: &BalanceValue) -> String {
     }
 }
 
-/// 顶栏（pi / Hermes）：默认 provider 的读数。`with_source` 时后面跟「provider · 几分钟前」，
-/// `with_reset` 时额度窗口后面写重置倒计时。
+/// 顶栏（pi / Hermes）：默认 provider 的读数，`cut` 定来源（「provider · 几分钟前」）、重置倒计时、进度条留不留。
 pub fn top_spans(
     row: &BalanceRow,
     b: &Balance,
     now: SystemTime,
     vendor: Vendor,
     t: &Theme,
-    with_source: bool,
-    with_reset: bool,
+    cut: QuotaCut,
 ) -> Vec<Span<'static>> {
     let mut out: Vec<Span<'static>> = Vec::new();
-    let reset_now = with_reset.then_some(now);
+    let reset_now = cut.reset.then_some(now);
     for c in value_cells(&b.value, t, t.accent(vendor), reset_now) {
         match c {
             Cell::Text(s) | Cell::Reset(s) => out.push(s),
@@ -453,6 +452,10 @@ pub fn top_spans(
                 ratio,
                 color,
             } => {
+                if !cut.bar {
+                    out.push(sp(label, fg(t.muted)));
+                    continue;
+                }
                 let filled = (ratio * 8.0).round() as usize;
                 out.push(sp(format!("{label} "), fg(t.muted)));
                 out.push(sp("━".repeat(filled), fg(color)));
@@ -460,7 +463,7 @@ pub fn top_spans(
             }
         }
     }
-    if with_source {
+    if cut.source {
         out.push(sp(
             format!("  {} · {}", row.provider.name(), ago(b.at, now)),
             fg(t.faint),

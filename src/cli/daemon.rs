@@ -263,6 +263,7 @@ fn label(handle: &DaemonHandle, id: &SessionId) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
         move |k| {
@@ -336,9 +337,8 @@ mod tests {
 
     #[test]
     fn file_desktop_appends_lines() {
-        let path = std::env::temp_dir().join(format!("huitai-fd-{}.log", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        let d = FileDesktop(path.clone());
+        let path = TestDir::new("fd").at("n.log");
+        let d = FileDesktop(path.to_path_buf());
         for body in ["一", "二"] {
             let msg = Message {
                 title: "✻ demo".to_owned(),
@@ -350,6 +350,5 @@ mod tests {
             std::fs::read_to_string(&path).unwrap(),
             "✻ demo\t一\n✻ demo\t二\n"
         );
-        std::fs::remove_file(&path).unwrap();
     }
 }

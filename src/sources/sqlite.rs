@@ -160,6 +160,7 @@ pub(crate) fn safe_id(id: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
     use serde_json::json;
 
     #[test]
@@ -181,11 +182,8 @@ mod tests {
         assert_eq!(safe_id(""), None);
     }
 
-    fn temp_db(name: &str, sql: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("huitai-sqlite-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let db = dir.join("x.sqlite");
+    fn temp_db(name: &str, sql: &str) -> TestDir {
+        let db = TestDir::new(name).at("x.sqlite");
         Connection::open(&db).unwrap().execute_batch(sql).unwrap();
         db
     }
@@ -205,7 +203,6 @@ mod tests {
         let direct = run(&db, false, "select a from t", TIMEOUT).map_err(|e| e.sqlite_error_code());
         let rows = query(&db, "select a from t");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(direct, Err(Some(ErrorCode::ReadOnly)));
         assert_eq!(rows.unwrap(), vec![row(json!({ "a": 1 }))]);
     }
@@ -226,7 +223,6 @@ mod tests {
              '{\"text\":\"a\\ud83db\"}' ->> '$.text' as extracted",
         )
         .unwrap();
-        std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
         assert_eq!(
             rows,
             vec![row(json!({
@@ -254,14 +250,13 @@ mod tests {
             Duration::from_millis(200),
         )
         .unwrap_err();
-        std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
         assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
         assert!(started.elapsed() < Duration::from_secs(3));
     }
 
     #[test]
     fn missing_db_is_an_error() {
-        let p = std::env::temp_dir().join(format!("huitai-nodb-{}/x.sqlite", std::process::id()));
+        let p = TestDir::new("nodb").at("no/x.sqlite");
         assert!(query(&p, "select 1").is_err());
     }
 }

@@ -2,6 +2,7 @@
 //! 空对话、读不到的文件报清楚的错；存文件重名加序号、不覆盖。样例都是手写的。
 
 mod sources_common;
+mod test_dir;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,8 @@ use huitai::sources::{
     AntigravitySource, ClaudeSource, CodexSource, GeminiSource, HermesSource, KimiSource,
     OpenCodeSource, PiSource, Source, Trash,
 };
-use sources_common::{at, build_db, copy_tree, fixture, temp_dir};
+use sources_common::{at, build_db, copy_tree, fixture};
+use test_dir::TestDir;
 
 /// 快照固定按东八区排时间，不随跑测试的机器变。
 fn east8(_: i64) -> i64 {
@@ -134,7 +136,7 @@ fn assert_snapshot(name: &str, got: &str) {
 #[test]
 fn every_vendor_matches_snapshot() {
     for vendor in Vendor::ALL {
-        let base = temp_dir(&format!("export-{}", vendor.info().key));
+        let base = TestDir::new(&format!("export-{}", vendor.info().key));
         let src = source(vendor, &base);
         let s = scanned(src.as_ref(), sample_id(vendor));
         let tr = export::load(src.as_ref(), &s).unwrap();
@@ -178,7 +180,7 @@ fn plain_session(path: PathBuf) -> Session {
 
 #[test]
 fn empty_conversation_is_a_clear_error() {
-    let base = temp_dir("export-empty");
+    let base = TestDir::new("export-empty");
     let path = base.join("projects/-p/s1.jsonl");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, "").unwrap();
@@ -189,7 +191,7 @@ fn empty_conversation_is_a_clear_error() {
 
 #[test]
 fn unreadable_file_is_a_clear_error() {
-    let base = temp_dir("export-missing");
+    let base = TestDir::new("export-missing");
     let path = base.join("projects/-p/gone.jsonl");
     let src = ClaudeSource::new(base.join("projects"), Trash::new(base.join("trash")));
     let err = export::load(&src, &plain_session(path.clone())).unwrap_err();
@@ -200,7 +202,7 @@ fn unreadable_file_is_a_clear_error() {
 
 #[test]
 fn header_names_account_and_truncation_and_tool_lines() {
-    let base = temp_dir("export-header");
+    let base = TestDir::new("export-header");
     let path = base.join("projects/-p/s1.jsonl");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(
@@ -259,7 +261,7 @@ fn header_names_account_and_truncation_and_tool_lines() {
 
 #[test]
 fn save_numbers_duplicates_instead_of_overwriting() {
-    let dir = temp_dir("export-save").join("Downloads");
+    let dir = TestDir::new("export-save").at("Downloads");
     let a = export::save(&dir, "修登录-2026-11-20", "一").unwrap();
     let b = export::save(&dir, "修登录-2026-11-20", "二").unwrap();
     let c = export::save(&dir, "修登录-2026-11-20", "三").unwrap();

@@ -1,16 +1,12 @@
 //! 会话台设置：手动加的账号放在 0.1.3 不读的 `accounts.json`（审计 v0.1.4 第 9 条）。
 
+mod test_dir;
+
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use huitai::core::{AccountSetting, Config, Vendor};
-
-fn temp_dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("huitai-config-it-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
-    d
-}
+use test_dir::TestDir;
 
 fn work() -> AccountSetting {
     AccountSetting {
@@ -32,7 +28,7 @@ fn save_as_v013(path: &Path) {
 /// 新版存的账号，0.1.3 存一次设置后还在。
 #[test]
 fn accounts_survive_an_old_version_saving_settings() {
-    let dir = temp_dir("v013-save");
+    let dir = TestDir::new("v013-save");
     let path = dir.join("config.json");
     let cfg = Config {
         accounts: vec![work()],
@@ -48,7 +44,7 @@ fn accounts_survive_an_old_version_saving_settings() {
 /// 分文件之前的新版把账号写在 `config.json` 里：读的时候搬进 `accounts.json`，之后 0.1.3 存设置也不丢。
 #[test]
 fn accounts_in_config_json_are_moved_out() {
-    let dir = temp_dir("v013-migrate");
+    let dir = TestDir::new("v013-migrate");
     let path = dir.join("config.json");
     fs::write(
         &path,
@@ -64,7 +60,7 @@ fn accounts_in_config_json_are_moved_out() {
 /// `accounts.json` 里以后的版本加的厂商解不了：别的账号照读，那条原样写回。
 #[test]
 fn unknown_vendor_accounts_are_kept() {
-    let dir = temp_dir("unknown-vendor");
+    let dir = TestDir::new("unknown-vendor");
     let path = dir.join("config.json");
     fs::write(
         dir.join("accounts.json"),
@@ -85,7 +81,7 @@ fn unknown_vendor_accounts_are_kept() {
 /// 已经有 `accounts.json` 后又在 `config.json` 里手动加账号（设置页的提示就是这么说的）：照样认，并搬进 `accounts.json`。
 #[test]
 fn accounts_added_by_hand_in_config_json_are_merged() {
-    let dir = temp_dir("hand-added");
+    let dir = TestDir::new("hand-added");
     let path = dir.join("config.json");
     Config {
         accounts: vec![work()],
@@ -114,7 +110,7 @@ fn accounts_added_by_hand_in_config_json_are_merged() {
 /// 手动账号还在、`accounts.json` 里也还有。以前第一次读把设置快照推进到新值，第二次就当成用户删的清空了。
 #[test]
 fn accounts_survive_two_loads_after_an_old_version_dropped_them() {
-    let dir = temp_dir("v013-two-loads");
+    let dir = TestDir::new("v013-two-loads");
     let path = dir.join("config.json");
     fs::write(
         &path,

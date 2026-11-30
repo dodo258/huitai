@@ -15,26 +15,20 @@ use huitai::sources::{
 };
 use serde_json::json;
 
-pub const PROJECT: &str = "-Users-demo-projects-shop";
+use crate::test_dir::TestDir;
 
-/// 每个测试自己的空临时目录。
-pub fn temp_dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("huitai-index-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
-    d
-}
+pub const PROJECT: &str = "-Users-demo-projects-shop";
 
 /// 一个测试环境：`root/claude/projects` 放会话文件，`root/data` 是会话台数据目录。
 pub struct Env {
-    pub root: PathBuf,
+    pub root: TestDir,
     pub reads: Arc<Mutex<Vec<PathBuf>>>,
     pub calls: Calls,
 }
 
 impl Env {
     pub fn new(name: &str) -> Self {
-        let root = temp_dir(name);
+        let root = TestDir::new(name);
         fs::create_dir_all(root.join("claude/projects").join(PROJECT)).unwrap();
         Self {
             root,

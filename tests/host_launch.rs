@@ -1,6 +1,7 @@
 //! 用真的 `ai` 二进制：客户端 setsid 拉起守护进程，`ai attach` 接上对话并带回退出码。
 
 mod host_support;
+mod test_dir;
 
 use std::fs;
 use std::io::Write;
@@ -41,7 +42,7 @@ fn ai_attach_forwards_output_and_returns_cli_exit_code() {
         id: SessionId::from("cli-1"),
         vendor: Vendor::Pi,
         project: "proj".to_owned(),
-        cwd: home.home.clone(),
+        cwd: home.home.to_path_buf(),
         command: "read line; printf 'got:%s' \"$line\"; exit 5".to_owned(),
     };
     assert_eq!(
@@ -79,7 +80,7 @@ fn ai_attach_in_a_real_terminal_forwards_window_size() {
         id: SessionId::from("tty-1"),
         vendor: Vendor::Codex,
         project: "proj".to_owned(),
-        cwd: home.home.clone(),
+        cwd: home.home.to_path_buf(),
         command: "trap 'stty size' WINCH; printf ready; while :; do sleep 0.05; done".to_owned(),
     };
     assert_eq!(
@@ -192,7 +193,7 @@ fn attach_recording(name: &str, config: Option<&str>) -> (Home, SessionId, std::
         id: id.clone(),
         vendor: Vendor::Claude,
         project: "proj".to_owned(),
-        cwd: home.home.clone(),
+        cwd: home.home.to_path_buf(),
         command: "stty raw -echo; printf READY; exec cat > in.bin".to_owned(),
     };
     assert_eq!(

@@ -138,6 +138,7 @@ fn name(word: &str) -> &str {
 mod tests {
     use super::*;
     use crate::clis::detect::Method;
+    use crate::test_dir::TestDir;
 
     const FRAMEWORK: &str = "/opt/homebrew/Cellar/python@3.14/3.14.5/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python";
 
@@ -208,10 +209,8 @@ mod tests {
     /// 代码里写的是经过链接的路径（Homebrew 的 `opt/<名>`）：解开链接再比。
     #[test]
     fn links_inside_inline_code_are_resolved() {
-        let root = std::env::temp_dir().join(format!("huitai-running-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = TestDir::new("running").canonical();
         fs::create_dir_all(root.join("Cellar/hermes-agent/0.22.4/libexec")).unwrap();
-        let root = fs::canonicalize(&root).unwrap();
         std::os::unix::fs::symlink(root.join("Cellar/hermes-agent/0.22.4"), root.join("opt"))
             .unwrap();
         let h = Install {
@@ -223,7 +222,6 @@ mod tests {
             &format!("{FRAMEWORK} -c sys.path.insert(0, \"{}\")", opt.display()),
             &h,
         );
-        let _ = fs::remove_dir_all(&root);
         assert!(found);
     }
 }

@@ -1,5 +1,7 @@
 //! opener：终端识别与各终端的命令拼装。
 
+mod test_dir;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command as Proc;
@@ -9,6 +11,7 @@ use huitai::opener::{
     CmuxOpener, GhosttyOpener, Iterm2Opener, KakuOpener, Terminal, attach_command, ps_command_line,
     tab_title,
 };
+use test_dir::TestDir;
 
 fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
     let map: HashMap<String, String> = pairs
@@ -192,11 +195,7 @@ fn iterm2_types_cd_and_exec_into_a_new_tab() {
 /// 打进 shell 的那一行：进到工作目录、参数原样到达；目录没了也照样接上。
 #[test]
 fn iterm2_typed_line_round_trips_through_shells() {
-    let dir = std::env::temp_dir().join(format!(
-        "huitai-iterm2-{} it's \"项目\"",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("iterm2 it's \"项目\"");
     let real = std::fs::canonicalize(&dir).unwrap();
     let cmd = |cwd: &Path| huitai::sources::Command {
         program: "/bin/sh".to_owned(),
@@ -238,7 +237,6 @@ fn iterm2_typed_line_round_trips_through_shells() {
         );
         assert_eq!(run(&dir.join("没了")), "/\n[a b][it's $HOME]", "{shell}");
     }
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

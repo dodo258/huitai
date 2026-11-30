@@ -2,6 +2,7 @@
 //! 样例里 1.x、2.x 两套表同库：只在一套里的、两套都有（哪边更新各一条）、子代理、归档、空对话、占位标题、目录为空。
 
 mod sources_common;
+mod test_dir;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,7 +10,8 @@ use std::path::{Path, PathBuf};
 use huitai::core::{Session, Vendor};
 use huitai::index::Index;
 use huitai::sources::{OpenCodeSource, Part, PreviewMessage, Role, Source, Trash};
-use sources_common::{at, build_db, fixture, temp_dir};
+use sources_common::{at, build_db, fixture};
+use test_dir::TestDir;
 
 const V1: &str = "ses_e11a9a1ffffeV1onlyAbCdEfGh";
 const V1_FALLBACK: &str = "ses_e119a5fbfffeV1fallbackAbCd";
@@ -17,8 +19,8 @@ const DUP_V2_NEWER: &str = "ses_e115d56bfffeDupV2newerAbCd";
 const DUP_V1_NEWER: &str = "ses_e114e147fffeDupV1newerAbCd";
 const V2: &str = "ses_e113ed23fffeV2onlyAbCdEfGh";
 
-fn setup(name: &str) -> (PathBuf, OpenCodeSource) {
-    let base = temp_dir(name);
+fn setup(name: &str) -> (TestDir, OpenCodeSource) {
+    let base = TestDir::new(name);
     let root = base.join("opencode");
     fs::create_dir_all(&root).unwrap();
     let db = root.join("opencode.db");
@@ -73,7 +75,7 @@ fn one_malformed_json_row_does_not_empty_the_list() {
 
 #[test]
 fn lists_both_schemas_deduplicated_by_id() {
-    let (_, src) = setup("opencode-scan");
+    let (_base, src) = setup("opencode-scan");
     let scan = src.scan();
     assert!(scan.problems.is_empty(), "{:?}", scan.problems);
     let mut ids: Vec<&str> = scan.sessions.iter().map(|s| s.id.as_str()).collect();
@@ -123,7 +125,7 @@ fn lists_both_schemas_deduplicated_by_id() {
 
 #[test]
 fn preview_and_transcript_v1() {
-    let (_, src) = setup("opencode-preview-v1");
+    let (_base, src) = setup("opencode-preview-v1");
     let scan = src.scan();
     let v1 = by_id(&scan.sessions, V1);
 
@@ -181,7 +183,7 @@ fn preview_and_transcript_v1() {
 
 #[test]
 fn preview_and_transcript_v2() {
-    let (_, src) = setup("opencode-preview-v2");
+    let (_base, src) = setup("opencode-preview-v2");
     let scan = src.scan();
     let v2 = by_id(&scan.sessions, V2);
 
@@ -217,7 +219,7 @@ fn preview_and_transcript_v2() {
 /// 两套都有的对话，预览、正文、计数从更新的那套读。
 #[test]
 fn duplicated_conversation_reads_the_newer_schema() {
-    let (_, src) = setup("opencode-dup");
+    let (_base, src) = setup("opencode-dup");
     let scan = src.scan();
     let d2 = by_id(&scan.sessions, DUP_V2_NEWER);
     let last = |s: &Session| src.load_preview(s, 1).unwrap()[0].text.clone();
@@ -230,7 +232,7 @@ fn duplicated_conversation_reads_the_newer_schema() {
 
 #[test]
 fn resume_and_new_commands() {
-    let (_, src) = setup("opencode-cmd");
+    let (_base, src) = setup("opencode-cmd");
     let scan = src.scan();
     let v1 = by_id(&scan.sessions, V1);
     let r = src.resume_cmd(v1);
@@ -250,7 +252,7 @@ fn resume_and_new_commands() {
 /// 新建对话托管在临时 id 下，靠 id 里的时间认回来：样例 id 按上游算法生成，还原出的时间就是建它的那一刻。
 #[test]
 fn id_time_matches_creation() {
-    let (_, src) = setup("opencode-idtime");
+    let (_base, src) = setup("opencode-idtime");
     let scan = src.scan();
     for (id, created) in [(V1, 1_795_000_000_000), (V2, 1_795_007_000_000)] {
         let s = by_id(&scan.sessions, id);
@@ -287,7 +289,7 @@ fn search_hits_title_and_body() {
 
 #[test]
 fn trash_only_hides() {
-    let (_, src) = setup("opencode-trash");
+    let (_base, src) = setup("opencode-trash");
     let scan = src.scan();
     let entry = src.trash(by_id(&scan.sessions, V2)).unwrap();
     assert!(src.scan().sessions.iter().all(|s| s.id.as_str() != V2));
@@ -297,7 +299,7 @@ fn trash_only_hides() {
 
 #[test]
 fn missing_broken_or_v1_only_db() {
-    let base = temp_dir("opencode-missing");
+    let base = TestDir::new("opencode-missing");
     let src = OpenCodeSource::new(
         base.join("nope/opencode.db"),
         Trash::new(base.join("trash")),
@@ -349,7 +351,7 @@ fn only_db_and_wal_changes_affect_the_list() {
 
 #[test]
 fn moment_from_last_turn() {
-    let (_, src) = setup("opencode-moment");
+    let (_base, src) = setup("opencode-moment");
     let scan = src.scan();
     let m = src.load_moment(by_id(&scan.sessions, V1)).unwrap();
     assert_eq!(m.tool, None, "工具调用都有返回");
@@ -381,7 +383,6 @@ fn message_delivery_of_a_non_default_account_uses_the_native_id() {
     assert_ne!(find(V2).id.as_str(), V2, "id 带着账号前缀");
     assert_eq!(src.message_delivery(find(V2)), Delivery::Sent);
     assert_eq!(src.message_delivery(find(V1)), Delivery::Typed);
-    let _ = fs::remove_dir_all(base);
 }
 
 /// 审计 v0.1.3 第 19 条：提问之后助手连着 40 条只调工具、没有字（工具输出很大），预览要 8 条：

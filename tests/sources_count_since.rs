@@ -2,17 +2,19 @@
 //! 不管怎么接着数，结果都和整份重数一致，交出的新增消息拼起来就是整个文件的消息。
 
 mod sources_common;
+mod test_dir;
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use huitai::core::Session;
 use huitai::sources::{
     ClaudeSource, CodexSource, Counted, PiSource, Progress, Role, Source, Trash,
 };
 use serde_json::json;
-use sources_common::{copy_tree, fixture, temp_dir};
+use sources_common::{copy_tree, fixture};
+use test_dir::TestDir;
 
 fn user(text: &str) -> String {
     json!({"type": "user", "message": {"role": "user", "content": text},
@@ -28,11 +30,11 @@ fn assistant(text: &str) -> String {
 }
 
 /// 一个 Claude 会话文件：`rounds` 轮一问一答，每行带一段填充，文件比摘要读的两段（各 4KB）长得多。
-fn claude(name: &str, rounds: usize) -> (ClaudeSource, Session, PathBuf) {
-    let base = temp_dir(&format!("since-{name}"));
-    let dir = base.join("projects/-Users-demo-projects-shop");
-    fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("s1.jsonl");
+fn claude(name: &str, rounds: usize) -> (ClaudeSource, Session, TestDir) {
+    let base = TestDir::new(&format!("since-{name}"));
+    let (projects, trash) = (base.join("projects"), base.join("trash"));
+    let path = base.at("projects/-Users-demo-projects-shop/s1.jsonl");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut text = String::new();
     for i in 0..rounds {
         text += &format!(
@@ -42,7 +44,7 @@ fn claude(name: &str, rounds: usize) -> (ClaudeSource, Session, PathBuf) {
         );
     }
     fs::write(&path, text).unwrap();
-    let src = ClaudeSource::new(base.join("projects"), Trash::new(base.join("trash")));
+    let src = ClaudeSource::new(projects, Trash::new(trash));
     let session = src.scan().sessions.remove(0);
     (src, session, path)
 }
@@ -212,7 +214,7 @@ fn resumed_counts_match_whole_counts_step_by_step() {
 /// 三家有会话文件的对话都能接着数：把文件内容整份再追加一遍，接着数等于整份重数。
 #[test]
 fn every_vendor_resumes_on_append() {
-    let base = temp_dir("since-vendors");
+    let base = TestDir::new("since-vendors");
     let trash = || Trash::new(base.join("trash"));
     copy_tree(&fixture("claude/projects"), &base.join("claude"));
     copy_tree(&fixture("codex"), &base.join("codex"));
@@ -248,5 +250,4 @@ fn every_vendor_resumes_on_append() {
             );
         }
     }
-    fs::remove_dir_all(base).unwrap();
 }

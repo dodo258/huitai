@@ -6,7 +6,7 @@ Type `ai` in your terminal to see every Claude Code, Codex, pi, Hermes, Kimi Cod
 
 [![Release](https://img.shields.io/github/v/release/dodo258/huitai?label=release&color=16181D)](https://github.com/dodo258/huitai/releases/latest) [![License](https://img.shields.io/badge/license-MIT-16181D)](LICENSE) ![macOS](https://img.shields.io/badge/macOS-16181D?logo=apple&logoColor=white) ![Rust](https://img.shields.io/badge/Rust-16181D?logo=rust&logoColor=white)
 
-**[Website](https://huitai.agentq.cc/en/)** &nbsp;·&nbsp; **[Install](#install)** &nbsp;·&nbsp; **[Everyday tasks](#everyday-tasks)** &nbsp;·&nbsp; **[Keys](#keys)** &nbsp;·&nbsp; **[Privacy](#privacy)** &nbsp;·&nbsp; [简体中文](README.md) · **English**
+**[Website](https://huitai.apexbook.dev/en/)** &nbsp;·&nbsp; **[Install](#install)** &nbsp;·&nbsp; **[Everyday tasks](#everyday-tasks)** &nbsp;·&nbsp; **[Keys](#keys)** &nbsp;·&nbsp; **[Privacy](#privacy)** &nbsp;·&nbsp; [简体中文](README.md) · **English**
 
 <br>
 

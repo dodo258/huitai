@@ -6,7 +6,7 @@
 
 [![Release](https://img.shields.io/github/v/release/dodo258/huitai?label=release&color=16181D)](https://github.com/dodo258/huitai/releases/latest) [![License](https://img.shields.io/badge/license-MIT-16181D)](LICENSE) ![macOS](https://img.shields.io/badge/macOS-16181D?logo=apple&logoColor=white) ![Rust](https://img.shields.io/badge/Rust-16181D?logo=rust&logoColor=white)
 
-**[官网](https://huitai.agentq.cc)** &nbsp;·&nbsp; **[安装](#安装)** &nbsp;·&nbsp; **[常用操作](#常用操作)** &nbsp;·&nbsp; **[快捷键](#快捷键)** &nbsp;·&nbsp; **[隐私](#隐私)** &nbsp;·&nbsp; **简体中文** · [English](README.en.md)
+**[官网](https://huitai.apexbook.dev)** &nbsp;·&nbsp; **[安装](#安装)** &nbsp;·&nbsp; **[常用操作](#常用操作)** &nbsp;·&nbsp; **[快捷键](#快捷键)** &nbsp;·&nbsp; **[隐私](#隐私)** &nbsp;·&nbsp; **简体中文** · [English](README.en.md)
 
 <br>
 

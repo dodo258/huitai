@@ -1,6 +1,7 @@
 //! 透传托管的集成测试：进程内守护进程 + sh 脚本当假 CLI。
 
 mod host_support;
+mod test_dir;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

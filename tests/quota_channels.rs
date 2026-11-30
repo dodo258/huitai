@@ -1,6 +1,8 @@
 //! 额度各渠道的样例测试：每个渠道正常读数，格式变了或过期时自动降级到下一个渠道。
 //! 样例在 tests/quota_fixtures/（手写脱敏），复制到临时目录后按测试需要设修改时间。
 
+mod test_dir;
+
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -9,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use huitai::core::{QuotaReading, QuotaValue, Vendor};
 use huitai::quota::{QuotaReader, UsageRequest};
+use test_dir::TestDir;
 
 /// 2026-11-20T12:00:00Z；测试一律按 UTC 算「今天」。
 const NOW: u64 = 1_795_176_000;
@@ -23,13 +26,12 @@ fn fixtures() -> PathBuf {
 
 /// 每个测试一个干净的临时目录，内含 home/ 和 data/。
 struct Sandbox {
-    root: PathBuf,
+    root: TestDir,
 }
 
 impl Sandbox {
     fn new(name: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("huitai-quota-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = TestDir::new(name);
         fs::create_dir_all(root.join("home")).unwrap();
         fs::create_dir_all(root.join("data")).unwrap();
         Self { root }
@@ -58,12 +60,6 @@ impl Sandbox {
 
     fn reader(&self) -> QuotaReader {
         QuotaReader::new(self.home(), self.data(), at(NOW), 0)
-    }
-}
-
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 

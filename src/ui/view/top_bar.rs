@@ -8,6 +8,8 @@ use crate::ui::text::resets_in;
 enum StatusForm {
     /// `◐3 在跑  ◆1 待处理  ●2 别处`
     Full,
+    /// `◐3  ◆1 待处理  ●2`：只留要处理的那个词。
+    Pending,
     /// `◐3 ◆1 ●2`
     Counts,
     /// `◐ ◆ ●`
@@ -15,25 +17,37 @@ enum StatusForm {
     Hidden,
 }
 
-/// 额度留哪些：「额度」两字、第二个窗口、来源和更新时间、重置倒计时。
+/// 额度留哪些：「额度」两字、第二个窗口、来源和更新时间、重置倒计时、进度条（去掉还有百分比，到线照样变色）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct QuotaCut {
-    label: bool,
-    second: bool,
-    source: bool,
-    reset: bool,
+pub struct QuotaCut {
+    pub label: bool,
+    pub second: bool,
+    pub source: bool,
+    pub reset: bool,
+    pub bar: bool,
 }
+
+impl QuotaCut {
+    /// 「额度」两字和后面的间隔：没有进度条时只隔一格，`额度 5 小时 23%` 当一句话读。
+    fn label_span(self, t: &Theme) -> Option<Span<'static>> {
+        let text = if self.bar { "额度  " } else { "额度 " };
+        self.label.then(|| sp(text, fg(t.muted)))
+    }
+}
+
+/// 顶栏的一种写法：状态写法，额度留哪些，带不带提示，带不带「别处」。
+type TopLayout = (StatusForm, Option<QuotaCut>, bool, bool);
 
 /// 顶栏的写法，从全到简。窄终端依次去掉：额度来源 → 第二个额度窗口 → 重置倒计时 → 状态数字只留点 → 「额度」两字，
 /// 再放不下额度让位（后台是旧版、有新版的提示比额度优先），再放不下先去掉「别处」、留着「在跑 / 待处理」，最后状态也不显示。
-/// 每项是（状态写法，额度留哪些，带不带提示，带不带「别处」）。
-fn top_layouts(hint: bool) -> Vec<(StatusForm, Option<QuotaCut>, bool, bool)> {
+fn top_layouts(hint: bool) -> Vec<TopLayout> {
     let cut = |label, second, source, reset| {
         Some(QuotaCut {
             label,
             second,
             source,
             reset,
+            bar: true,
         })
     };
     let mut out: Vec<_> = [
@@ -58,6 +72,19 @@ fn top_layouts(hint: bool) -> Vec<(StatusForm, Option<QuotaCut>, bool, bool)> {
     out
 }
 
+/// 装了五家以上时，额度细节都去掉了还放不下别家短名，缩成标记之前再试的几种：
+/// 先去掉进度条，再去掉「在跑」「别处」，最后「待处理」也去掉，状态只剩符号和数。
+fn tight_layouts(hint: bool) -> [TopLayout; 3] {
+    let cut = QuotaCut {
+        label: true,
+        second: false,
+        source: false,
+        reset: false,
+        bar: false,
+    };
+    [StatusForm::Full, StatusForm::Pending, StatusForm::Counts].map(|s| (s, Some(cut), hint, true))
+}
+
 /// 各家标签写成什么样（窄了一步步缩）；当前这家一直写「标记 全名」。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TabForm {
@@ -70,10 +97,11 @@ pub(super) enum TabForm {
 }
 
 /// 标签和右边一起怎么缩。装了五家以上时，放不下先把别家写成短名，再按 `layouts` 依次去掉额度细节；
-/// 到 `plain`（额度细节都去掉了、状态还写全的那一种）还放不下，别家才缩成标记，再从最全的写法试起
-/// （名字让出来的地方还给额度细节，和原来一样）。少于五家时标签一直写全名，别的都去掉了还放不下才写短名、再缩成标记。
+/// 到 `plain`（额度细节都去掉了、状态还写全的那一种）还放不下就试 `tight`，都不行别家才缩成标记，
+/// 再从最全的写法试起（名字让出来的地方还给额度细节）。少于五家时标签一直写全名，别的都去掉了还放不下才写短名、再缩成标记。
 pub(super) fn with_tab_forms<L: Copy>(
     layouts: Vec<L>,
+    tight: [L; 3],
     tabs: usize,
     plain: usize,
 ) -> Vec<(L, TabForm)> {
@@ -88,7 +116,8 @@ pub(super) fn with_tab_forms<L: Copy>(
     }
     let plain = plain.min(layouts.len() - 1);
     let mut out = vec![(layouts[0], TabForm::Full)];
-    out.extend(layouts[..=plain].iter().map(|&l| (l, TabForm::Short)));
+    let short = layouts[..=plain].iter().copied().chain(tight);
+    out.extend(short.map(|l| (l, TabForm::Short)));
     out.extend(layouts.iter().map(|&l| (l, TabForm::Marks)));
     out
 }
@@ -113,6 +142,9 @@ fn status_spans(
     (own_status(app, form, t), elsewhere)
 }
 
+/// 「待处理」的符号。
+const PENDING_MARK: char = '◆';
+
 /// 自己托管的：在跑、待处理（和列表状态列补短词的三种、`s` 汇总数的是同一批）。
 fn own_status(app: &App, form: StatusForm, t: &Theme) -> Vec<Span<'static>> {
     let (running, waiting) = app.global_counts();
@@ -125,7 +157,7 @@ fn own_status(app: &App, form: StatusForm, t: &Theme) -> Vec<Span<'static>> {
     };
     let parts = [
         (running, SPIN_MARK, "在跑", run, run),
-        (waiting, '◆', "待处理", wait, wait_mark),
+        (waiting, PENDING_MARK, "待处理", wait, wait_mark),
     ];
     chips(&parts, form, t)
 }
@@ -139,7 +171,7 @@ fn chips(
     let mut out = Vec::new();
     for &(n, dot, word, color, mark) in parts.iter().filter(|p| p.0 > 0) {
         let gap = match form {
-            StatusForm::Full => "  ",
+            StatusForm::Full | StatusForm::Pending => "  ",
             StatusForm::Counts | StatusForm::Dots => " ",
             StatusForm::Hidden => return Vec::new(),
         };
@@ -150,7 +182,7 @@ fn chips(
         if form != StatusForm::Dots {
             out.push(sp(n.to_string(), fg(color)));
         }
-        if form == StatusForm::Full {
+        if form == StatusForm::Full || form == StatusForm::Pending && dot == PENDING_MARK {
             out.push(sp(format!(" {word}"), fg(t.muted)));
         }
     }
@@ -233,14 +265,15 @@ pub(super) fn top_bar(buf: &mut Buffer, area: Rect, app: &mut App, t: &Theme) {
     };
     // 从全到简挑第一种放得下的；连最简的都放不下（很窄）就只有印章和标签。
     let layouts = top_layouts(hint.is_some());
-    // 别家的名字比额度细节（来源、第二个窗口、重置倒计时）要紧，比状态的字和额度百分比次要。
+    // 别家的名字比额度细节（来源、第二个窗口、重置倒计时、进度条）和状态的字要紧，比状态的数和额度百分比次要。
     let plain = layouts
         .iter()
         .position(|&(form, cut, ..)| {
             form == StatusForm::Full && matches!(cut, Some(c) if !c.source && !c.second && !c.reset)
         })
         .unwrap_or(0);
-    let (status, right, tab_form) = with_tab_forms(layouts, app.shown.len(), plain)
+    let tight = tight_layouts(hint.is_some());
+    let (status, right, tab_form) = with_tab_forms(layouts, tight, app.shown.len(), plain)
         .into_iter()
         .map(|((form, cut, with_hint, with_elsewhere), tab_form)| {
             let mut status = status_spans(app, form, t);
@@ -250,13 +283,8 @@ pub(super) fn top_bar(buf: &mut Buffer, area: Rect, app: &mut App, t: &Theme) {
             // pi / Hermes 默认 provider 有余额或订阅额度就显示它，没有再照旧（本机统计）。
             let mut right = match (cut, app.balance_shown()) {
                 (Some(c), Some((row, b))) => {
-                    let mut s = crate::ui::balance::top_spans(
-                        row, b, app.now, app.vendor, t, c.source, c.reset,
-                    );
-                    if c.label {
-                        s.insert(0, sp("额度  ", fg(t.muted)));
-                    }
-                    s
+                    let s = crate::ui::balance::top_spans(row, b, app.now, app.vendor, t, c);
+                    c.label_span(t).into_iter().chain(s).collect()
                 }
                 (Some(c), None) if quota::supported(app.vendor) => {
                     quota_spans(app.quota_shown(), app.now, app.vendor, t, c)
@@ -410,12 +438,13 @@ fn quota_spans(
                     }
                     _ => (t.accent(vendor), t.text),
                 };
-                let mut out = vec![
-                    sp(format!("{} ", w.label), fg(t.muted)),
-                    sp("━".repeat(filled), fg(bar_color)),
-                    sp("━".repeat(8 - filled), fg(t.select)),
-                    sp(format!(" {used:.0}%"), fg(pct_color)),
-                ];
+                let mut out = vec![sp(format!("{} ", w.label), fg(t.muted))];
+                if cut.bar {
+                    out.push(sp("━".repeat(filled), fg(bar_color)));
+                    out.push(sp("━".repeat(8 - filled), fg(t.select)));
+                    out.push(sp(" ", Style::default()));
+                }
+                out.push(sp(format!("{used:.0}%"), fg(pct_color)));
                 if let Some(note) = reset_note(w, now).filter(|_| cut.reset) {
                     out.push(sp(format!(" · {note}"), fg(t.faint)));
                 }
@@ -438,10 +467,7 @@ fn quota_spans(
             fg(t.faint),
         ));
     }
-    if cut.label {
-        out.insert(0, sp("额度  ", fg(t.muted)));
-    }
-    out
+    cut.label_span(t).into_iter().chain(out).collect()
 }
 
 /// token 数：万、亿。

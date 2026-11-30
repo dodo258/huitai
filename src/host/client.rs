@@ -900,8 +900,7 @@ mod tests {
     use crate::core::Vendor;
     use crate::host::daemon::Daemon;
     use crate::host::protocol::SpawnSpec;
-    use std::path::PathBuf;
-    use std::sync::atomic::AtomicUsize;
+    use crate::test_dir::TestDir;
 
     /// CLI 启动时常开的一组模式。
     const CLI_INIT: &[u8] =
@@ -958,11 +957,8 @@ mod tests {
         assert_eq!(undo, "\x1b[0m");
     }
 
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-
     /// 假守护进程：握手，收到 Attach 就回 Ok、一段输出和结束原因，然后马上关连接（CLI 一启动就退出时就是这样）。
     fn fake_daemon_that_hangs_up(dir: &Path) -> thread::JoinHandle<()> {
-        let _ = std::fs::remove_dir_all(dir);
         prepare_dir(dir).unwrap();
         let listener = std::os::unix::net::UnixListener::bind(socket_path(dir)).unwrap();
         thread::spawn(move || {
@@ -988,8 +984,8 @@ mod tests {
     /// 守护进程回完 Ok 就关了连接（macOS 这时 setsockopt 返回 EINVAL）：attach 照样成功，读得到输出和结束原因。
     #[test]
     fn attach_succeeds_when_daemon_hangs_up_right_after_ok() {
-        for i in 0..20 {
-            let dir = PathBuf::from(format!("/tmp/htc-{}-hangup{i}", std::process::id()));
+        for _ in 0..20 {
+            let dir = TestDir::short("hangup").at("d");
             let server = fake_daemon_that_hangs_up(&dir);
             let id = SessionId::from("quick");
             let mut att = attach(&dir, &id, Vec::new(), 80, 24).expect("attach 失败");
@@ -999,30 +995,57 @@ mod tests {
                 att.recv(None).unwrap(),
                 AttachMsg::End(EndReason::Exited { code: Some(3) })
             );
-            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// 进程内的守护进程，托管着一个假 CLI。drop 时先结束它，再删目录。
+    struct TestHost {
+        dir: TestDir,
+        id: SessionId,
+    }
+
+    impl TestHost {
+        fn start(id: &str, command: &str) -> Self {
+            let dir = TestDir::short("client").at("d");
+            let daemon = Daemon::bind(&dir).unwrap();
+            thread::spawn(move || daemon.run());
+            let id = SessionId::from(id);
+            let spec = SpawnSpec {
+                id: id.clone(),
+                vendor: Vendor::Claude,
+                project: "p".to_owned(),
+                cwd: dir.to_path_buf(),
+                command: command.to_owned(),
+            };
+            assert_eq!(request(&dir, &Request::Spawn(spec)).unwrap(), Response::Ok);
+            Self { dir, id }
+        }
+    }
+
+    impl Drop for TestHost {
+        fn drop(&mut self) {
+            let _ = request(
+                &self.dir,
+                &Request::Kill {
+                    id: self.id.clone(),
+                },
+            );
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while matches!(request(&self.dir, &Request::List), Ok(Response::List(l)) if !l.is_empty())
+                && Instant::now() < deadline
+            {
+                thread::sleep(Duration::from_millis(10));
+            }
         }
     }
 
     /// 进程内起守护进程，登记一个开了常见模式后一直跑的假 CLI，先接一次等它把模式开好再断开。
-    fn host_with_cli() -> (PathBuf, SessionId) {
-        let dir = PathBuf::from(format!(
-            "/tmp/htc-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        let daemon = Daemon::bind(&dir).unwrap();
-        thread::spawn(move || daemon.run());
-        let id = SessionId::from("modes");
-        let spec = SpawnSpec {
-            id: id.clone(),
-            vendor: Vendor::Claude,
-            project: "p".to_owned(),
-            cwd: dir.clone(),
-            command: "stty raw -echo; printf '\\033[?1049h\\033[?1000h\\033[?1006h\\033[?1004h\\033[>1u\\033[?2004h\\033[?25l\\033=\\033[5 qREADY'; sleep 60".to_owned(),
-        };
-        assert_eq!(request(&dir, &Request::Spawn(spec)).unwrap(), Response::Ok);
-        let mut first = attach(&dir, &id, env(&dir), 80, 24).unwrap();
+    fn host_with_cli() -> TestHost {
+        let host = TestHost::start(
+            "modes",
+            "stty raw -echo; printf '\\033[?1049h\\033[?1000h\\033[?1006h\\033[?1004h\\033[>1u\\033[?2004h\\033[?25l\\033=\\033[5 qREADY'; sleep 60",
+        );
+        let mut first = attach(&host.dir, &host.id, env(&host.dir), 80, 24).unwrap();
         let mut seen = Vec::new();
         while !seen.ends_with(b"READY") {
             match first.recv(Some(Duration::from_secs(10))).unwrap() {
@@ -1030,7 +1053,7 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
-        (dir, id)
+        host
     }
 
     fn env(home: &Path) -> Vec<(String, String)> {
@@ -1044,17 +1067,13 @@ mod tests {
         .collect()
     }
 
-    fn cleanup(dir: &Path, id: &SessionId) {
-        let _ = request(dir, &Request::Kill { id: id.clone() });
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
     #[test]
     fn detached_tab_is_restored_while_cli_keeps_running() {
-        let (dir, id) = host_with_cli();
-        let mut att = attach(&dir, &id, env(&dir), 80, 24).unwrap();
+        let host = host_with_cli();
+        let (dir, id) = (&host.dir, &host.id);
+        let mut att = attach(dir, id, env(dir), 80, 24).unwrap();
         assert_eq!(
-            request(&dir, &Request::Detach { id: id.clone() }).unwrap(),
+            request(dir, &Request::Detach { id: id.clone() }).unwrap(),
             Response::Ok
         );
         let mut out = Vec::new();
@@ -1063,14 +1082,14 @@ mod tests {
         let text = String::from_utf8_lossy(&out);
         let undo = &text[text.rfind("\x1b[?1049l").expect("没撤备用屏")..];
         assert_undoes_cli_init(undo);
-        cleanup(&dir, &id);
     }
 
     #[test]
     fn tab_taken_over_elsewhere_is_restored() {
-        let (dir, id) = host_with_cli();
-        let mut att = attach(&dir, &id, env(&dir), 80, 24).unwrap();
-        let _other = attach(&dir, &id, env(&dir), 80, 24).unwrap();
+        let host = host_with_cli();
+        let (dir, id) = (&host.dir, &host.id);
+        let mut att = attach(dir, id, env(dir), 80, 24).unwrap();
+        let _other = attach(dir, id, env(dir), 80, 24).unwrap();
         let mut out = Vec::new();
         assert_eq!(
             forward(&mut att, &mut out, &AtomicBool::new(false)).unwrap(),
@@ -1078,7 +1097,6 @@ mod tests {
         );
         let text = String::from_utf8_lossy(&out);
         assert_undoes_cli_init(&text[text.rfind("\x1b[?1049l").expect("没撤备用屏")..]);
-        cleanup(&dir, &id);
     }
 
     #[test]
@@ -1241,27 +1259,12 @@ mod tests {
 
     #[test]
     fn turns_focus_reporting_on_for_a_cli_that_did_not_and_off_at_the_end() {
-        let dir = PathBuf::from(format!(
-            "/tmp/htc-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        let daemon = Daemon::bind(&dir).unwrap();
-        thread::spawn(move || daemon.run());
-        let id = SessionId::from("plain");
-        let spec = SpawnSpec {
-            id: id.clone(),
-            vendor: Vendor::Claude,
-            project: "p".to_owned(),
-            cwd: dir.clone(),
-            command: "printf READY; sleep 60".to_owned(),
-        };
-        assert_eq!(request(&dir, &Request::Spawn(spec)).unwrap(), Response::Ok);
-        let mut att = attach(&dir, &id, env(&dir), 80, 24).unwrap();
+        let host = TestHost::start("plain", "printf READY; sleep 60");
+        let (dir, id) = (&host.dir, &host.id);
+        let mut att = attach(dir, id, env(dir), 80, 24).unwrap();
         let cli_focus = AtomicBool::new(true);
         let (done_tx, done_rx) = std::sync::mpsc::channel();
-        let d = dir.clone();
+        let d = dir.to_path_buf();
         let i = id.clone();
         thread::spawn(move || {
             thread::sleep(Duration::from_millis(500));
@@ -1281,15 +1284,15 @@ mod tests {
             text.ends_with("\x1b[?1004l"),
             "结束时关掉自己开的：{text:?}"
         );
-        cleanup(&dir, &id);
     }
 
     #[test]
     fn leaves_focus_reporting_to_a_cli_that_turned_it_on() {
-        let (dir, id) = host_with_cli();
-        let mut att = attach(&dir, &id, env(&dir), 80, 24).unwrap();
+        let host = host_with_cli();
+        let (dir, id) = (&host.dir, &host.id);
+        let mut att = attach(dir, id, env(dir), 80, 24).unwrap();
         assert_eq!(
-            request(&dir, &Request::Detach { id: id.clone() }).unwrap(),
+            request(dir, &Request::Detach { id: id.clone() }).unwrap(),
             Response::Ok
         );
         let cli_focus = AtomicBool::new(false);
@@ -1300,7 +1303,6 @@ mod tests {
         // 补发画面里重放 CLI 的 ?1004h 一次，我们不再另开；结束时撤销 CLI 的模式里关一次，我们不再另关。
         assert_eq!(count(&text, "\x1b[?1004h"), 1, "{text:?}");
         assert_eq!(count(&text, "\x1b[?1004l"), 1, "{text:?}");
-        cleanup(&dir, &id);
     }
 
     #[test]

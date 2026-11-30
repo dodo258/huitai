@@ -2,13 +2,15 @@
 //! 样例都是手写的（tests/fixtures/limits），照 Claude Code、Codex 实际写的记录格式。
 
 mod sources_common;
+mod test_dir;
 
 use std::fs;
 use std::path::PathBuf;
 
 use huitai::core::{Session, SessionId, Vendor};
 use huitai::sources::{ClaudeSource, CodexSource, LimitHit, Source, Trash, limit};
-use sources_common::{at, fixture, temp_dir};
+use sources_common::{at, fixture};
+use test_dir::TestDir;
 
 fn session(vendor: Vendor, path: PathBuf) -> Session {
     Session {
@@ -26,7 +28,7 @@ fn session(vendor: Vendor, path: PathBuf) -> Session {
 }
 
 fn claude(name: &str) -> Option<LimitHit> {
-    let base = temp_dir(&format!("limit-claude-{name}"));
+    let base = TestDir::new(&format!("limit-claude-{name}"));
     let path = base.join("projects/-Users-demo-projects-a/s1.jsonl");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::copy(fixture(&format!("limits/claude/{name}.jsonl")), &path).unwrap();
@@ -37,7 +39,7 @@ fn claude(name: &str) -> Option<LimitHit> {
 }
 
 fn codex(name: &str) -> Option<LimitHit> {
-    let base = temp_dir(&format!("limit-codex-{name}"));
+    let base = TestDir::new(&format!("limit-codex-{name}"));
     let root = base.join("codex");
     let path = root.join("sessions/2026/11/23/rollout-2026-11-23T10-00-00-s1.jsonl");
     fs::create_dir_all(path.parent().unwrap()).unwrap();

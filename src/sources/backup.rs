@@ -337,13 +337,7 @@ pub(crate) fn readable(backups: Option<&Backups>, path: &Path) -> io::Result<Pla
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("huitai-backup-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d
-    }
+    use crate::test_dir::TestDir;
 
     #[test]
     fn paths_map_both_ways() {
@@ -374,7 +368,7 @@ mod tests {
 
     #[test]
     fn open_reads_a_temp_copy_and_removes_it() {
-        let d = temp("open");
+        let d = TestDir::new("open");
         let orig = d.join("p/-x/s.jsonl");
         fs::create_dir_all(orig.parent().unwrap()).unwrap();
         fs::write(&orig, b"{\"a\":1}\n").unwrap();
@@ -390,7 +384,7 @@ mod tests {
 
     #[test]
     fn failed_replace_keeps_the_old_backup() {
-        let d = temp("replace");
+        let d = TestDir::new("replace");
         let orig = d.join("p/-x/s.jsonl");
         fs::create_dir_all(orig.parent().unwrap()).unwrap();
         fs::write(&orig, b"{\"a\":1}\n").unwrap();

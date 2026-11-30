@@ -1,6 +1,7 @@
 //! 项目管理：N 的目录补全和候选、最上面的「＋ 新建」行、只输名字建在 projects_root 下、目录不存在先确认再建；
 //! 项目组上 e 起显示名（列表、预览、标签页标题前缀都用它）、a 整组归档。
 
+mod test_dir;
 mod ui_support;
 
 use std::collections::HashMap;
@@ -18,6 +19,7 @@ use huitai::ui::text::project_label;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::Modifier;
 
+use test_dir::TestDir;
 use ui_support::*;
 
 fn press(app: &mut App, c: char) -> Vec<Effect> {
@@ -62,11 +64,8 @@ fn select_header(app: &mut App, dir: &str) {
     panic!("列表里没有项目组 {dir}");
 }
 
-fn tmp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("huitai-ui-projects-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
-    d.canonicalize().unwrap()
+fn tmp(name: &str) -> TestDir {
+    TestDir::new(name).canonical()
 }
 
 // ---- N：候选、筛选、补全 ----
@@ -200,7 +199,6 @@ fn enter_on_picked_candidate_uses_it() {
             cwd: shop
         }]
     );
-    fs::remove_dir_all(&root).unwrap();
 }
 
 // ---- 名字展开成 projects_root 下的路径 ----
@@ -257,7 +255,9 @@ fn bare_name_uses_configured_projects_root_and_shows_target() {
     );
     typed(&mut app, "newapp");
     let text = dump(&render(&mut app, 120, 30));
-    assert!(text.contains("→ ~/code/newapp"), "{text}");
+    // 要建的路径只在「＋ 新建」那行写一遍，输入框里不重复。
+    assert_eq!(text.matches("~/code/newapp").count(), 1, "{text}");
+    assert!(text.contains("＋ 新建 ~/code/newapp"), "{text}");
     // 空着按 ⏎ 不做事、输入框留着。
     app.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
     assert!(app.key(key(KeyCode::Enter)).is_empty());
@@ -271,7 +271,7 @@ fn missing_dir_asks_then_creates() {
     let root = tmp("create");
     let mut app = App::new(
         PathBuf::from(HOME),
-        root.clone(),
+        root.to_path_buf(),
         Config {
             projects_root: root.to_string_lossy().into_owned(),
             ..Config::default()
@@ -324,7 +324,6 @@ fn missing_dir_asks_then_creates() {
     typed(&mut app, "file");
     assert!(app.key(key(KeyCode::Enter)).is_empty());
     assert!(app.status.as_deref().unwrap().contains("这不是目录"));
-    fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
@@ -441,7 +440,6 @@ fn new_row_on_new_name_shows_full_path_and_enter_asks() {
             dir: want
         })
     );
-    fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
@@ -477,7 +475,6 @@ fn new_row_is_gone_when_dir_exists() {
             cwd: shop
         }]
     );
-    fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
@@ -506,7 +503,6 @@ fn enter_on_new_row_after_arrows_uses_typed_text() {
             dir: root.join("sho")
         })
     );
-    fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
@@ -525,7 +521,7 @@ fn new_row_stays_on_narrow_and_short_windows() {
         let bar = text.lines().last().unwrap_or_default();
         assert!(bar.contains("新项目名或目录  ▏"), "{w} 列：{bar}");
     }
-    // 盖住的列表行有粗体（选中的标题、组名），不带到浮层上：只有标题行和「＋ 新建项目」加粗。
+    // 盖住的列表行有粗体（选中的标题、组名），不带到浮层上：只有标题行、「＋ 新建项目」和最下面的按键加粗。
     for h in 8..30 {
         let buf = render(&mut app, 45, h);
         let y = (0..h)
@@ -536,7 +532,7 @@ fn new_row_stays_on_narrow_and_short_windows() {
             .expect("说明");
         for (x, y) in (hint..45)
             .map(|x| (x, y))
-            .chain((y + 1..h - 1).flat_map(|y| (0..45).map(move |x| (x, y))))
+            .chain((y + 1..h - 2).flat_map(|y| (0..45).map(move |x| (x, y))))
         {
             assert!(
                 !buf[(x, y)].modifier.contains(Modifier::BOLD),
@@ -572,6 +568,91 @@ fn new_row_stays_on_narrow_and_short_windows() {
                 .any(|l| l.starts_with('▎') && l.contains(last.as_str())),
             "{h} 行看不到选中的 {last}：{text}"
         );
+    }
+}
+
+#[test]
+fn keys_move_above_input_when_bottom_bar_is_narrow() {
+    const KEYS: &str = "Tab 补全 · ↑↓ 选 · ⏎ 确定 · Esc 取消";
+    for vendor in [Vendor::Claude, Vendor::Antigravity] {
+        // 没输入、只有一个候选对得上、一个都对不上：按键都看得到，打的字也看得到。
+        for input in ["", "shop", "reading-room"] {
+            let mut app = demo_app(vendor);
+            press(&mut app, 'm');
+            typed(&mut app, input);
+            for (w, above) in [(120, ""), (80, KEYS), (60, KEYS), (45, KEYS), (38, KEYS)]
+                .into_iter()
+                .chain([(37, "⏎ 确定 · Esc 取消"), (30, "⏎ 确定 · Esc 取消")])
+            {
+                let text = dump(&render(&mut app, w, 24));
+                let lines: Vec<&str> = text.lines().collect();
+                let (up, bar) = (lines[22], lines[23]);
+                let at = format!("{vendor:?} {input:?} {w} 列：\n{text}");
+                assert!(bar.contains(&format!("{input}▏")), "{at}");
+                if above.is_empty() {
+                    assert!(bar.trim_end().ends_with(KEYS), "{at}");
+                    assert_eq!(text.matches("Esc 取消").count(), 1, "{at}");
+                } else {
+                    assert!(!bar.contains("取消"), "{at}");
+                    // 80 列起右边有预览，按键在列表这一栏里。
+                    assert!(up.contains(above), "{at}");
+                    assert_eq!(up.contains("Tab 补全"), above == KEYS, "{at}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn keys_row_never_hides_the_picked_candidate() {
+    // 6 行高时列表只有 3 行：标题、「＋ 新建」、一个候选，按键那行让位。
+    for h in 6..30 {
+        let mut app = demo_app(Vendor::Claude);
+        press(&mut app, 'm');
+        for want in shown(&app) {
+            app.key(key(KeyCode::Down));
+            let text = dump(&render(&mut app, 45, h));
+            assert_eq!(text.contains("Tab 补全"), h >= 7, "{h} 行：{text}");
+            assert!(
+                text.lines()
+                    .any(|l| l.starts_with('▎') && l.contains(want.as_str())),
+                "{h} 行看不到选中的 {want}：{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn input_shows_target_only_when_no_new_row() {
+    let root = tmp("arrow");
+    let dir = root.join("already-there");
+    fs::create_dir(&dir).unwrap();
+    let mut app = app_in(&root);
+    let bar = |app: &mut App, w| {
+        let text = dump(&render(app, w, 24));
+        text.lines().last().unwrap_or_default().to_owned()
+    };
+    // 目录已经有了：没有「＋ 新建」行，也没选候选，输入框写 ⏎ 会去哪；窄了截中间，看得到末尾。
+    typed(&mut app, "already-there");
+    let wide = bar(&mut app, 250);
+    assert!(wide.contains(&format!("→ {}", dir.display())), "{wide}");
+    for w in [120, 60, 45] {
+        let bar = bar(&mut app, w);
+        let (input, to) = bar.split_once("  → ").expect("写着去哪");
+        assert!(input.ends_with("already-there▏"), "{w} 列：{bar}");
+        let shown = to.split_whitespace().next().unwrap_or_default();
+        assert!(
+            shown.contains('…') && shown.ends_with("here"),
+            "{w} 列：{bar}"
+        );
+    }
+    // 剩下的地方写不出目录就不写。
+    assert!(!bar(&mut app, 38).contains('→'));
+    // 要新建的：只在「＋ 新建」那行写，宽窄都不重复。
+    typed(&mut app, "x");
+    for w in [250, 80, 45, 30] {
+        let bar = bar(&mut app, w);
+        assert!(!bar.contains('→'), "{w} 列：{bar}");
     }
 }
 
@@ -694,7 +775,6 @@ fn display_name_is_stored_and_used_as_tab_title_prefix() {
         opener::tab_title(Vendor::Pi, &label(&index), None),
         format!("{} blog", Vendor::Pi.mark())
     );
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 // ---- a：整组归档 ----
