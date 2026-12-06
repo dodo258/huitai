@@ -4,3 +4,5 @@
 *.log
 .claude/worktrees/
 /artifacts/
+/site-glass/node_modules/
+.wrangler/

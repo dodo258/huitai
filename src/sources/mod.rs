@@ -364,13 +364,15 @@ pub enum FoldGroup {
 }
 
 /// 这条对话该不该收进折叠组。按 Claude 的目录编码（非字母数字都换成 `-`）匹配：
-/// 含 `agentq-gate-` 或以 `-wt` 结尾的是 agentq 门工作树，含 `-claude-worktrees-` 的是任务工作树；
+/// 含 `agentq-gate-` 或以 `-wt` 结尾的是 agentq 门工作树，含 `-claude-worktrees-` 的是任务工作树，
+/// 含 `-agentq2-orders-` 的是 agentq 2 每个需求、每个模块的工作目录；
 /// 家目录本身和临时目录算零散对话。
 pub fn fold_group(cwd: &Path, home: &Path) -> Option<FoldGroup> {
     let encoded = encode_path(cwd);
     if encoded.contains("agentq-gate-")
         || encoded.ends_with("-wt")
         || encoded.contains("-claude-worktrees-")
+        || encoded.contains("-agentq2-orders-")
     {
         return Some(FoldGroup::Agentq);
     }
@@ -572,6 +574,10 @@ mod tests {
         assert_eq!(g("/Users/me/agentq-gate-1-wt"), Some(FoldGroup::Agentq));
         assert_eq!(
             g("/Users/me/projects/a/.claude/worktrees/1120-x"),
+            Some(FoldGroup::Agentq)
+        );
+        assert_eq!(
+            g("/Users/me/.agentq2/orders/1206-201449/trees/m-venue-board"),
             Some(FoldGroup::Agentq)
         );
         assert_eq!(g("/Users/me"), Some(FoldGroup::Loose));

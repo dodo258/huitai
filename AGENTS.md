@@ -5,9 +5,11 @@
 
 ## 技术栈与目录
 - Rust（单个 crate，单个二进制 `ai`），界面 ratatui。索引缓存和全文搜索用 SQLite FTS5（rusqlite bundled），读厂商的库也用它（只读，`src/sources/sqlite.rs`），监听目录用 notify（FSEvents）。
+- 官网 `site/` 是静态 HTML；只有顶栏玻璃用 React（glisse），源码在 `site-glass/`，产物 `site/glass.js` 提交进仓库。
 - `src/main.rs` — 入口；`src/lib.rs` — 声明下面所有模块。
 - `src/<模块>/` — 各模块，见下表。
 - `tests/fixtures/` — 三家会话文件的脱敏样例；`tests/` — 集成测试；`tests/test_dir/` — 测试的临时目录，`src/` 的单元测试也用它。
+- `site/` — 官网（中英两页，整个目录直接部署）；`site-glass/` — 顶栏玻璃的源码和 esbuild 构建（不部署）。
 - `docs/specs/` — 方案；`docs/TEST-MATRIX.md` — 手工测试矩阵。
 
 ## 模块
@@ -33,7 +35,7 @@
 - 检查（与 `.agentq/verify` 一致）：`cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
 - 构建：`cargo build --release`（产物 `target/release/ai`）
 - 运行：`cargo run -- `（会话台）、`cargo run -- doctor`
-- 官网（`site/`）：改了样式、脚本或截图先跑 `scripts/stamp-site.sh` 给引用盖版本号再提交、部署（官网域名浏览器缓存 4 小时，不盖章访问过的人会拿到旧文件）。
+- 官网（`site/`）：改了样式、脚本或截图先跑 `scripts/stamp-site.sh` 给引用盖版本号再提交、部署（官网域名浏览器缓存 4 小时，不盖章访问过的人会拿到旧文件）。改了 `site-glass/` 先 `npm --prefix site-glass ci && npm --prefix site-glass run build`，再跑 `scripts/stamp-site.sh`；`sh scripts/check-site.sh` 检查（verify 最后一步）。
 - 托管层稳定性：`cargo test --test stress stability`（随 `cargo test` 跑）；手动跑的压力测试 `tests/stress/run.sh`（约 32 分钟）、长跑 `tests/stress/run.sh soak`（默认 6 小时，`SOAK_MINUTES` 改时长），说明见 `tests/stress/README.md`。
 
 ## 约定
@@ -47,6 +49,7 @@
 - 测试要落盘就用 `TestDir`（`tests/test_dir`，用完、断言失败都删；集成测试 `mod test_dir;`，单元测试 `use crate::test_dir::TestDir;`），不自己拿 `temp_dir()` 建目录，`tests/temp_dirs.rs` 会扫。放 socket 的用 `TestDir::short`；要里面的路径用 `.at(…)`；起的子进程、守护进程先停再删。
 - 自动跑的任务不做会在屏幕上弹窗或开窗口的真机测试（开 Ghostty/Kaku/iTerm2 标签页、系统通知、全局热键、登录项、AppleScript 自动化）：用单测和假实现覆盖，真机项写进 `docs/TEST-MATRIX.md`，由人在真机上测。
 - 界面颜色、快捷键以方案「界面」一节为准，颜色集中在 `src/ui/theme.rs`。
+- 官网顶栏是吸顶的浮动玻璃条，玻璃只给顶栏；系统设了减少透明效果时不加载玻璃、顶栏不透明。
 - 改了 sources 的解析结果（`Session` 任何字段、预览或正文的取法）就把该家解析版本加一（`src/core/vendor.rs` 的 `VENDORS` 表里的 `parse_version`），否则旧缓存里没变的文件永远是旧结果。
 - socket 协议（`src/host/protocol.rs`）和 `running.json` 里的字段只加不改，新字段带 `#[serde(default)]`；协议有不兼容的改动才把 `PROTOCOL` 加一，新旧客户端和守护进程怎么相处见 DECISIONS.md「版本握手」。
 - 索引缓存只加列时不改 `SCHEMA_VERSION`，在 `src/index/store.rs` 的 `ADDED_COLUMNS` 补列：改版本号会让同时开着的旧版把整个库删了重建。
