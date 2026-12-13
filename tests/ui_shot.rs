@@ -15,7 +15,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -889,20 +889,49 @@ fn fake_home(home: &Path) {
 
 // ---- PTY 里的 ai ----
 
+/// 终端怎么回答查询（背景色 OSC 11、DA1 这些）。
+#[derive(Clone, Copy, Debug)]
+enum Reply {
+    /// 马上回答（本地终端）。
+    Now,
+    /// 启动时那一轮回答（背景色和紧跟的 DA1）推迟这么久，之后的回答排在它们后面照常发（手机 SSH 往返慢）。
+    After(Duration),
+    /// 不回答 OSC 11（终端不支持），别的照常马上回答。
+    NoColor,
+}
+
 #[derive(Clone)]
 struct Listener {
     master: Arc<Mutex<File>>,
     background: Rgb,
+    reply: Reply,
+    /// `Reply::After` 时按顺序推迟发出回答的线程。
+    later: Option<mpsc::Sender<(Instant, String)>>,
+    /// 第一个 DA1 回答发出去之前都算启动那一轮。
+    first_round: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl EventListener for Listener {
     fn send_event(&self, event: Event) {
         let reply = match event {
             Event::PtyWrite(s) => s,
+            Event::ColorRequest(..) if matches!(self.reply, Reply::NoColor) => return,
             Event::ColorRequest(_, format) => format(self.background),
             _ => return,
         };
-        let _ = self.master.lock().unwrap().write_all(reply.as_bytes());
+        match (&self.later, self.reply) {
+            (Some(tx), Reply::After(d)) => {
+                let slow = self.first_round.load(Ordering::SeqCst);
+                if slow && reply.starts_with("\x1b[?") && reply.ends_with('c') {
+                    self.first_round.store(false, Ordering::SeqCst);
+                }
+                let due = Instant::now() + if slow { d } else { Duration::ZERO };
+                let _ = tx.send((due, reply));
+            }
+            _ => {
+                let _ = self.master.lock().unwrap().write_all(reply.as_bytes());
+            }
+        }
     }
 }
 
@@ -948,6 +977,38 @@ impl Run {
     }
 
     fn start_sized(home: &Path, light: bool, cols: u16, rows: u16) -> Run {
+        let (background, foreground) = if light {
+            (
+                Rgb {
+                    r: 0xff,
+                    g: 0xff,
+                    b: 0xff,
+                },
+                Rgb {
+                    r: 0x2a,
+                    g: 0x2a,
+                    b: 0x2a,
+                },
+            )
+        } else {
+            (
+                Rgb {
+                    r: 0x1c,
+                    g: 0x1c,
+                    b: 0x1f,
+                },
+                Rgb {
+                    r: 0xd0,
+                    g: 0xd0,
+                    b: 0xd0,
+                },
+            )
+        };
+        Run::start_with(home, (background, foreground), Reply::Now, cols, rows)
+    }
+
+    /// 指定终端的背景色、前景色和回答查询的方式。
+    fn start_with(home: &Path, colors: (Rgb, Rgb), reply: Reply, cols: u16, rows: u16) -> Run {
         let (mut m, mut s) = (-1, -1);
         let mut ws = libc::winsize {
             ws_row: rows,
@@ -992,38 +1053,26 @@ impl Run {
             });
         }
         let child = cmd.spawn().expect("启动 ai");
-        let (background, foreground) = if light {
-            (
-                Rgb {
-                    r: 0xff,
-                    g: 0xff,
-                    b: 0xff,
-                },
-                Rgb {
-                    r: 0x2a,
-                    g: 0x2a,
-                    b: 0x2a,
-                },
-            )
-        } else {
-            (
-                Rgb {
-                    r: 0x1c,
-                    g: 0x1c,
-                    b: 0x1f,
-                },
-                Rgb {
-                    r: 0xd0,
-                    g: 0xd0,
-                    b: 0xd0,
-                },
-            )
-        };
+        let (background, foreground) = colors;
         let mut reader = master.try_clone().unwrap();
         let master = Arc::new(Mutex::new(master));
+        let later = matches!(reply, Reply::After(_)).then(|| {
+            let (tx, rx) = mpsc::channel::<(Instant, String)>();
+            let master = master.clone();
+            thread::spawn(move || {
+                for (due, text) in rx {
+                    thread::sleep(due.saturating_duration_since(Instant::now()));
+                    let _ = master.lock().unwrap().write_all(text.as_bytes());
+                }
+            });
+            tx
+        });
         let listener = Listener {
             master: master.clone(),
             background,
+            reply,
+            later,
+            first_round: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         };
         let term = Term::new(
             Config::default(),
@@ -1230,14 +1279,16 @@ impl Run {
         // 紧跟在 Esc 后面的 q 会被当成 ⌥q，先等前一个键处理完。
         self.press(b"");
         self.send(b"q");
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // 退出要等索引线程把 FSEvents 监听注册完（notify 每加一个路径重启一次监听流），
+        // 刚启动几秒就退、又赶上整套 cargo test 满载时会超过 5 秒。
+        let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             if self.child.try_wait().unwrap().is_some() {
                 return;
             }
             if Instant::now() > deadline {
                 let _ = self.child.kill();
-                panic!("按 q 后 5 秒没退出");
+                panic!("按 q 后 15 秒没退出");
             }
             thread::sleep(Duration::from_millis(20));
         }
@@ -1532,6 +1583,11 @@ fn real_terminal_screenshots() {
     // 正文也命中的结果下面那行命中片段是后台读回来的：等画面停下再截。
     run.settle(Duration::from_millis(500));
     run.save(&out, "5-search");
+    // 搜不到：写明 Esc 一步回到列表（主人在手机上遇到过终端回答被当成按键、搜索框里冒出看不懂的字）。
+    run.press(b"\x15");
+    run.send(b"1717/2929\\");
+    run.wait_for("Esc 清掉搜索词，回到列表");
+    run.save(&out, "5c-search-none");
     // ⌃A 各家一起搜：换个几家都说过的词，每行前面标那家的标记；回到一家再按一次。
     run.press(b"\x15");
     run.send("测试".as_bytes());
@@ -1545,12 +1601,15 @@ fn real_terminal_screenshots() {
     run.wait_for("⌃A 搜各家");
     run.press(b"\x1b");
     // b：显示后台对话（记进设置），截完再按一次藏回去，后面几张照常。
+    // 自动运行的对话收在最底下的「自动运行的对话」折叠组里：End 选中它、l 展开。
     run.send(b"b");
+    run.wait_for("▸ 自动运行的对话");
+    run.press(b"\x1b[F");
+    run.send(b"l");
     run.wait_for("按待办做：结算页骨架屏");
-    run.wait_for("▸ ops");
     run.save(&out, "9-background");
-    // 上一条是刚刚还在写的后台对话：别处在跑（柔绿转圈），回车先问一句（截完 Esc 取消，不真的打开）。
-    run.send(b"k");
+    // 刚刚还在写的那条后台对话：别处在跑（柔绿转圈），回车先问一句（截完 Esc 取消，不真的打开）。
+    run.send(b"j");
     run.wait_for("别处在跑");
     run.send(b"\r");
     run.wait_for("⏎ 仍然打开 · Esc 取消");
@@ -2100,5 +2159,87 @@ impl Drop for KillOnDrop {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+    }
+}
+
+/// 手机 SSH 连 Mac 跑 `ai`：终端对背景色查询的回答晚到，不能变成列表页的按键。
+/// 修之前，晚 300ms 的回答 `ESC ] 11 ; rgb:1414/1717/2929 ESC \` 会让会话台停在「搜索结果 · 没找到「1717/2929\」」，
+/// 途中 g、b、数字键还被当成快捷键执行了。四种作答方式（马上、晚 300ms、晚 3 秒、不回答背景色）都要停在列表页，
+/// 画面和马上作答时一样（选中项、展开的项目、设置都没被动过）；0 和 300ms 时深浅色跟着终端走。
+#[test]
+fn late_color_reply_stays_on_list() {
+    let real_home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+    let home = TestDir::new_in(&real_home.join("Library/Caches"), "reply").canonical();
+    let _daemon = StopDaemon(home.to_path_buf());
+    fake_home(&home);
+    let config = home.join("Library/Application Support/huitai/config.json");
+    let rgb = |r, g, b| Rgb { r, g, b };
+    // 截图里那台手机终端的深蓝底；浅色选一个不含 c、f 的值（修坏了也不会去动真剪贴板、开访达）。
+    let phone = (rgb(0x14, 0x17, 0x29), rgb(0xd0, 0xd0, 0xd0));
+    let light = (rgb(0xee, 0xee, 0xee), rgb(0x2a, 0x2a, 0x2a));
+    // 转圈换帧、「3 分钟前」「59 分钟后重置」这类数字跨分钟会变，比较前抹掉；选中、展开、分组照样比得出来。
+    let calm = |t: String| -> String {
+        t.chars()
+            .map(|c| match c {
+                c if SPINNER.contains(&c) => '◐',
+                c if c.is_ascii_digit() => '#',
+                c => c,
+            })
+            .collect()
+    };
+    let open = |colors, reply| {
+        let run = Run::start_with(&home, colors, reply, COLS, ROWS);
+        let t0 = Instant::now();
+        run.wait_for("购物车结算按钮点了没反应");
+        run.wait_for("5 小时");
+        if let Reply::After(d) = reply {
+            // 等晚到的回答进来、处理完。
+            thread::sleep((d + Duration::from_millis(500)).saturating_sub(t0.elapsed()));
+        }
+        run.settle(Duration::from_millis(500));
+        run
+    };
+
+    let run = open(phone, Reply::Now);
+    let baseline = calm(run.text());
+    assert!(run.html().contains("#17181c"), "深色底的终端该是深色主题");
+    run.quit();
+    let config_before = fs::read(&config).ok();
+
+    for reply in [
+        Reply::After(Duration::from_millis(300)),
+        Reply::After(Duration::from_secs(3)),
+        Reply::NoColor,
+    ] {
+        let run = open(phone, reply);
+        let text = calm(run.text());
+        assert!(
+            !text.contains("搜索结果") && !text.contains("没找到"),
+            "{reply:?}：进了搜索页：\n{text}"
+        );
+        assert_eq!(text, baseline, "{reply:?}：画面和马上作答时不一样");
+        if matches!(reply, Reply::After(d) if d < Duration::from_secs(1)) {
+            assert!(run.html().contains("#17181c"), "{reply:?}：该是深色主题");
+        }
+        run.quit();
+        assert_eq!(
+            fs::read(&config).ok(),
+            config_before,
+            "{reply:?}：设置被改了"
+        );
+    }
+
+    for reply in [Reply::Now, Reply::After(Duration::from_millis(300))] {
+        let run = open(light, reply);
+        let text = calm(run.text());
+        assert!(
+            !text.contains("搜索结果"),
+            "{reply:?}：进了搜索页：\n{text}"
+        );
+        assert!(
+            run.html().contains("#f4f4f2"),
+            "{reply:?}：浅色底的终端该是浅色主题"
+        );
+        run.quit();
     }
 }

@@ -126,3 +126,51 @@ fn accounts_survive_two_loads_after_an_old_version_dropped_them() {
     let text = fs::read_to_string(dir.join("accounts.json")).unwrap();
     assert!(text.contains("codex-work"), "{text}");
 }
+
+/// 去掉「自动升级各家 CLI」以前存的设置：`config.json` 里带 `"auto_upgrade_clis": false`，`accounts.json` 的设置快照
+/// 里也带它（和现在的设置对不上）。照常读，别的设置和手动账号都在；`accounts` 那一项在不在都一样。
+/// 存回去后两个文件都不再有这个字段，再读账号还在。
+#[test]
+fn settings_saved_before_auto_upgrade_was_removed_still_load() {
+    for with_key in [true, false] {
+        let dir = TestDir::new("old-auto-upgrade");
+        let path = dir.join("config.json");
+        let accounts_key = if with_key { r#", "accounts": []"# } else { "" };
+        let settings = r#"{"preferred_terminal": "kaku", "hotkey": "alt+space", "trash_days": 7,
+            "show_background": false, "idle_reclaim_minutes": 45, "projects_root": "~/projects",
+            "blink_waiting": true, "auto_ascii_input": true, "check_updates": true,
+            "auto_upgrade_clis": false, "backup_all_claude": true, "back_key": "ctrl_q""#;
+        fs::write(&path, format!("{settings}{accounts_key}}}")).unwrap();
+        fs::write(
+            dir.join("accounts.json"),
+            format!(
+                r#"{{"version": 1, "accounts": [{{"vendor": "codex", "name": "工作号", "dir": "~/.codex-work"}}],
+                "from_config": [], "settings": {settings}}}}}"#
+            ),
+        )
+        .unwrap();
+
+        let cfg = Config::load(&path).unwrap();
+        let want = |c: &Config| {
+            (
+                c.preferred_terminal.as_deref() == Some("kaku"),
+                c.trash_days,
+                c.idle_reclaim_minutes,
+                c.backup_all_claude,
+                c.back_key.label(),
+                c.accounts.clone(),
+            )
+        };
+        let expected = (true, 7, 45, true, Some("⌃Q"), vec![work()]);
+        assert_eq!(want(&cfg), expected, "with_key={with_key}");
+
+        cfg.save(&path).unwrap();
+        for file in ["config.json", "accounts.json"] {
+            let text = fs::read_to_string(dir.join(file)).unwrap();
+            assert!(!text.contains("auto_upgrade_clis"), "{file}: {text}");
+        }
+        for _ in 0..2 {
+            assert_eq!(want(&Config::load(&path).unwrap()), expected);
+        }
+    }
+}

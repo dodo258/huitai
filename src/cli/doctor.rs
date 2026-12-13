@@ -252,7 +252,6 @@ fn cli_section(shell: &str, home: &Path, dir: &Path, check: bool) -> Section {
             .map(|install| clis::Status {
                 install,
                 latest: None,
-                seen_at: None,
             })
             .collect()
     };
@@ -280,8 +279,8 @@ fn now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// 一家：装法 · 当前版本 · 最新版 · 会怎么升级，最后是路径；升级过的下一行接着写上次升级（自动还是手动、
-/// 几点、成没成，没成带原文）。有新版、问不出版本、认不出装法是「!」。
+/// 一家：装法 · 当前版本 · 最新版 · 会怎么升级，最后是路径；升级过的下一行接着写上次升级（几点、成没成，
+/// 没成带原文）。有新版、问不出版本、认不出装法是「!」。
 pub fn cli_item(status: &clis::Status, checked: bool, last: Option<&clis::Outcome>) -> Item {
     let i = &status.install;
     let name = format!("{} {}", i.vendor.mark(), i.vendor.name());
@@ -318,11 +317,6 @@ pub fn cli_item(status: &clis::Status, checked: bool, last: Option<&clis::Outcom
                 )
             })
             .unwrap_or_default();
-        let how = if o.auto {
-            "自动升级"
-        } else {
-            "手动升级"
-        };
         let result = if o.ok {
             o.message.clone()
         } else {
@@ -331,7 +325,7 @@ pub fn cli_item(status: &clis::Status, checked: bool, last: Option<&clis::Outcom
         // 原文可能有多行：缩进接在下面，和别的项对齐看得清。
         let result = result.replace('\n', "\n      ");
         detail.push_str(&format!(
-            "\n      上次{how}（{when}，→ {}）：{result}",
+            "\n      上次升级（{when}，→ {}）：{result}",
             o.target
         ));
     }
@@ -798,7 +792,6 @@ mod tests {
                 problem: None,
             },
             latest: latest.map(str::to_owned),
-            seen_at: None,
         };
         let ok = cli_item(&status(Some("0.171.0"), Some("0.171.0")), true, None);
         assert_eq!(ok.mark, Mark::Ok);
@@ -825,17 +818,13 @@ mod tests {
             message: "npm install -g @openai/codex@latest 退出码 243：\nnpm error code EACCES"
                 .into(),
             at: 1_800_000_000,
-            auto: true,
         };
         let failed = cli_item(
             &status(Some("0.171.0"), Some("0.172.0")),
             true,
             Some(&tried),
         );
-        assert!(
-            failed.detail.contains("\n      上次自动升级（"),
-            "{failed:?}"
-        );
+        assert!(failed.detail.contains("\n      上次升级（"), "{failed:?}");
         assert!(
             failed.detail.ends_with(
                 "，→ 0.172.0）：没升上：npm install -g @openai/codex@latest 退出码 243：\n      npm error code EACCES"
@@ -844,12 +833,11 @@ mod tests {
         );
         let done = clis::Outcome {
             ok: true,
-            auto: false,
             message: "已升到 0.172.0".into(),
             ..tried
         };
         let ok = cli_item(&status(Some("0.172.0"), Some("0.172.0")), true, Some(&done));
-        assert!(ok.detail.contains("上次手动升级（"), "{ok:?}");
+        assert!(ok.detail.contains("上次升级（"), "{ok:?}");
         assert!(ok.detail.ends_with("：已升到 0.172.0"), "{ok:?}");
     }
 

@@ -171,6 +171,15 @@ impl Notifier {
             self.sessions.remove(&id);
             return;
         }
+        // 看过、前后台、脱开只改已有的记录：进程退了以后才到的（`w` 打开的对话退出后回到会话台补的「看过」）
+        // 不能把它当成一条新开跑的对话。
+        let late = matches!(
+            activity,
+            Activity::Seen | Activity::Focus(_) | Activity::Detached
+        );
+        if late && !self.sessions.contains_key(&id) {
+            return;
+        }
         let track = self.sessions.entry(id).or_insert_with(|| Track::new(now));
         match activity {
             Activity::Started => track.running(now),

@@ -319,9 +319,8 @@ pub(super) enum CliRequest {
 }
 
 /// 各家 CLI：起来时查一次，之后每小时再看一次（真去联网由 `clis` 的 20 小时缓存管），每轮把有新版的、
-/// 能一键升的报上去；设置里开着自动升级时顺手把能自动升的升了（那家有在跑的就跳过、10 分钟后再看，
-/// 同一版只在状态栏说一次为什么）。
-/// 收到 [`CliRequest::UpgradeAll`] 就一家家升、报进度。升级都在这一个线程里，同一个会话台不会同时跑两个升级。
+/// 能一键升的报上去。后台不自己升：只在收到 [`CliRequest::UpgradeAll`]（顶栏「更新」、按 U）时一家家升、报进度，
+/// 升完马上重查一轮。升级都在这一个线程里，同一个会话台不会同时跑两个升级。
 /// 会话台开着时主人升了级，下一轮找到的就是新版本，标记跟着消失；主人在设置里关了「检查新版本」，
 /// 下一轮起就不找、不联网（每轮先看一眼设置文件）。
 pub(super) fn cli_versions_worker(
@@ -330,51 +329,17 @@ pub(super) fn cli_versions_worker(
     tx: Sender<Msg>,
 ) -> Sender<CliRequest> {
     const EVERY: Duration = Duration::from_secs(60 * 60);
-    const RETRY: Duration = Duration::from_secs(10 * 60);
     let (req, rx) = mpsc::channel::<CliRequest>();
     thread::spawn(move || {
         let config = data_dir.join("config.json");
-        // 说过为什么没自动升的：哪家、哪一版。
-        let mut told = HashSet::new();
-        let mut upgraded = false;
         loop {
             let snap = config_flag(&config, "check_updates", true)
                 .then(|| clis::snapshot(&home, &data_dir))
                 .flatten();
-            let now = clis::now_secs();
-            if tx
-                .send(Msg::CliUpdates(cli_report(snap.as_ref(), now)))
-                .is_err()
-            {
+            if tx.send(Msg::CliUpdates(cli_report(snap.as_ref()))).is_err() {
                 return;
             }
-            let mut wait = EVERY;
-            if let Some(snap) = snap
-                .as_ref()
-                .filter(|_| config_flag(&config, "auto_upgrade_clis", true))
-            {
-                let (results, skipped) = auto_upgrade(snap, &home, &data_dir, now);
-                if !skipped.is_empty() {
-                    wait = RETRY;
-                }
-                // 这一轮或紧挨着的上一轮刚说过「已自动升级」，不盖掉它，10 分钟后那一轮再说。
-                if results.is_empty()
-                    && !upgraded
-                    && let Some(text) = skip_note(skipped, &mut told)
-                    && tx.send(Msg::Status(text)).is_err()
-                {
-                    return;
-                }
-                upgraded = !results.is_empty();
-                if upgraded {
-                    if tx.send(Msg::CliAuto(results)).is_err() {
-                        return;
-                    }
-                    // 升完马上重查一遍，按钮和标记跟着变。
-                    wait = Duration::ZERO;
-                }
-            }
-            match rx.recv_timeout(wait) {
+            match rx.recv_timeout(EVERY) {
                 Ok(CliRequest::UpgradeAll) => {
                     while rx.try_recv().is_ok() {}
                     let results = upgrade_all(&home, &data_dir, &tx);
@@ -391,7 +356,7 @@ pub(super) fn cli_versions_worker(
 }
 
 /// 有新版的、能一键升的。
-fn cli_report(snap: Option<&clis::Snapshot>, now: u64) -> CliReport {
+fn cli_report(snap: Option<&clis::Snapshot>) -> CliReport {
     let statuses = snap.map_or(&[][..], |s| s.statuses.as_slice());
     CliReport {
         newer: statuses
@@ -400,66 +365,10 @@ fn cli_report(snap: Option<&clis::Snapshot>, now: u64) -> CliReport {
             .collect(),
         ready: statuses
             .iter()
-            .filter(|s| s.upgrade_now(now).is_some())
+            .filter(|s| s.upgrade_now().is_some())
             .map(|s| s.install.vendor)
             .collect(),
     }
-}
-
-/// 自动升级这一轮：能自动升的（[`clis::auto_due`]）一家家升，轮到时有在跑的就跳过。返回升了的结果，
-/// 和这次没跑的（有在跑的、它自己在更新、别的会话台在升）：哪家、要升到哪一版、为什么；这些 10 分钟后再看。
-fn auto_upgrade(
-    snap: &clis::Snapshot,
-    home: &Path,
-    data_dir: &Path,
-    now: u64,
-) -> (Vec<CliResult>, Vec<(Vendor, String, String)>) {
-    let last = clis::last_results(data_dir);
-    let due: Vec<&clis::Status> = snap
-        .statuses
-        .iter()
-        .filter(|s| clis::auto_due(s, now, last.get(&s.install.vendor)))
-        .collect();
-    if due.is_empty() {
-        return (Vec::new(), Vec::new());
-    }
-    let runner = clis::Runner {
-        login: &snap.login,
-        home,
-        data_dir,
-        timeout: clis::UPGRADE_TIMEOUT,
-        hosted: &|| host::client::hosted_vendors(data_dir),
-        processes: &clis::processes,
-    };
-    let mut skipped = Vec::new();
-    let mut out = Vec::new();
-    for s in due {
-        let vendor = s.install.vendor;
-        let Some(target) = s.newer() else {
-            continue;
-        };
-        let r = clis::upgrade(&s.install, target, true, &runner);
-        if let Err(b) = r {
-            skipped.push((vendor, target.to_owned(), b.reason));
-            continue;
-        }
-        let (ok, text) = clis::summary(&r);
-        out.push(CliResult { vendor, ok, text });
-    }
-    (out, skipped)
-}
-
-/// 还没说过的那几家为什么没自动升，合成状态栏的一句；都说过了是 `None`。
-fn skip_note(
-    skipped: Vec<(Vendor, String, String)>,
-    told: &mut HashSet<(Vendor, String)>,
-) -> Option<String> {
-    let parts: Vec<String> = skipped
-        .into_iter()
-        .filter(|(vendor, target, _)| told.insert((*vendor, target.clone())))
-        .map(|(vendor, target, why)| format!("{} {target}（{why}）", vendor.name()))
-        .collect();
-    (!parts.is_empty()).then(|| format!("暂不自动升级：{}", parts.join("、")))
 }
 
 /// 一键升级：重新找一遍（最新版用缓存），把能一键升的一家家升，每升完一家报一次进度。
@@ -467,11 +376,10 @@ fn upgrade_all(home: &Path, data_dir: &Path, tx: &Sender<Msg>) -> Vec<CliResult>
     let Some(snap) = clis::snapshot(home, data_dir) else {
         return Vec::new();
     };
-    let now = clis::now_secs();
     let targets: Vec<&clis::Status> = snap
         .statuses
         .iter()
-        .filter(|s| s.upgrade_now(now).is_some())
+        .filter(|s| s.upgrade_now().is_some())
         .collect();
     let runner = clis::Runner {
         login: &snap.login,
@@ -487,7 +395,7 @@ fn upgrade_all(home: &Path, data_dir: &Path, tx: &Sender<Msg>) -> Vec<CliResult>
     for (i, s) in targets.into_iter().enumerate() {
         let vendor = s.install.vendor;
         let target = s.newer().unwrap_or_default();
-        let r = clis::upgrade(&s.install, target, false, &runner);
+        let r = clis::upgrade(&s.install, target, &runner);
         let (ok, text) = clis::summary(&r);
         out.push(CliResult { vendor, ok, text });
         let _ = tx.send(Msg::CliProgress(i + 1, total));
@@ -663,10 +571,6 @@ mod tests {
         let config = dir.join("config.json");
         let cli_checks_on = |c: &Path| config_flag(c, "check_updates", true);
         assert!(cli_checks_on(&config), "没有设置文件按默认开");
-        assert!(
-            config_flag(&config, "auto_upgrade_clis", true),
-            "自动升级默认开"
-        );
         Config {
             check_updates: false,
             ..Config::default()
@@ -678,38 +582,5 @@ mod tests {
         assert!(cli_checks_on(&config));
         std::fs::write(&config, "坏了").unwrap();
         assert!(cli_checks_on(&config), "看不懂按默认开");
-        Config {
-            auto_upgrade_clis: false,
-            ..Config::default()
-        }
-        .save(&config)
-        .unwrap();
-        assert!(
-            !config_flag(&config, "auto_upgrade_clis", true),
-            "关了自动升级就不自动升"
-        );
-        assert!(cli_checks_on(&config));
-    }
-
-    /// 同一家同一版只说一次为什么没自动升（每 10 分钟看一轮，不反复说）；出了下一版再说。
-    #[test]
-    fn says_why_a_version_was_skipped_once() {
-        let skip = |v, target: &str, why: &str| (v, target.to_owned(), why.to_owned());
-        let mut told = HashSet::new();
-        assert_eq!(skip_note(Vec::new(), &mut told), None);
-        assert_eq!(
-            skip_note(
-                vec![
-                    skip(Vendor::Codex, "0.172.0", "有对话在用"),
-                    skip(Vendor::Pi, "1.5.3", "别处有 1 个它的进程在跑"),
-                ],
-                &mut told
-            )
-            .as_deref(),
-            Some("暂不自动升级：Codex 0.172.0（有对话在用）、pi 1.5.3（别处有 1 个它的进程在跑）")
-        );
-        let again = |target| vec![skip(Vendor::Codex, target, "别处有 2 个它的进程在跑")];
-        assert_eq!(skip_note(again("0.172.0"), &mut told), None);
-        assert!(skip_note(again("0.173.0"), &mut told).is_some());
     }
 }

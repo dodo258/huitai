@@ -805,7 +805,10 @@ fn attach_detach_200_in_a_second() {
             0 => drop(att),
             1 => {
                 assert_eq!(
-                    rig.request(&Request::Detach { id: id.clone() }),
+                    rig.request(&Request::Detach {
+                        id: id.clone(),
+                        client: None
+                    }),
                     Response::Ok
                 );
                 drop(att);
@@ -957,7 +960,10 @@ fn stuck_child_not_reading_input() {
         thread::sleep(Duration::from_millis(100));
         let t = Instant::now();
         assert_eq!(
-            rig.request(&Request::Detach { id: stuck.clone() }),
+            rig.request(&Request::Detach {
+                id: stuck.clone(),
+                client: None
+            }),
             Response::Ok
         );
         let end = loop {
@@ -1037,7 +1043,10 @@ fn regress_detach_while_cli_does_not_read_input() {
     });
     thread::sleep(Duration::from_millis(500));
     assert_eq!(
-        rig.request(&Request::Detach { id: id.clone() }),
+        rig.request(&Request::Detach {
+            id: id.clone(),
+            client: None
+        }),
         Response::Ok
     );
     drop(att);
@@ -1165,7 +1174,10 @@ fn regress_client_not_reading_does_not_block_daemon() {
     let t = Instant::now();
     rig.request(&Request::List);
     assert_eq!(
-        rig.request(&Request::Detach { id: id.clone() }),
+        rig.request(&Request::Detach {
+            id: id.clone(),
+            client: None
+        }),
         Response::Ok
     );
     assert!(

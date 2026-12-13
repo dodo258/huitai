@@ -206,14 +206,35 @@ fn rename_pin_archive_annotate() {
 #[test]
 fn trash_untrash_and_project_keys() {
     let mut app = demo_app(Vendor::Claude);
+    // c-shop-1 在跑：不删（审计第 2 条）；停着的 c-shop-3 删。
+    assert!(press(&mut app, 'd').is_empty());
+    press(&mut app, 'j');
+    press(&mut app, 'j');
     assert!(
-        matches!(press(&mut app, 'd').as_slice(), [Effect::Trash(e)] if e.session.id.as_str() == "c-shop-1")
+        matches!(press(&mut app, 'd').as_slice(), [Effect::Trash(e)] if e.session.id.as_str() == "c-shop-3")
     );
     assert_eq!(press(&mut app, 'u'), vec![Effect::Untrash(Vendor::Claude)]);
     let shop = std::path::PathBuf::from("/Users/demo/projects/shop");
     assert_eq!(press(&mut app, 'o'), vec![Effect::Editor(shop.clone())]);
     assert_eq!(press(&mut app, 'f'), vec![Effect::Finder(shop.clone())]);
     assert_eq!(press(&mut app, 'g'), vec![Effect::GitStatus(shop)]);
+}
+
+/// 审计第 2 条（再修）：会话台新建、托管在临时 id 下还没认领下来的那条（运行层认作可能是它，界面上已停），
+/// CLI 正写着它的目录，不删。
+#[test]
+fn trash_refuses_a_conversation_that_may_be_a_new_hosted_one() {
+    let mut app = demo_app(Vendor::Claude);
+    press(&mut app, 'j');
+    press(&mut app, 'j');
+    assert_eq!(selected_id(&app).as_deref(), Some("c-shop-3"));
+    app.aliased.insert(SessionId::from("c-shop-3"));
+    assert!(press(&mut app, 'd').is_empty());
+    assert!(
+        app.status.as_deref().is_some_and(|s| s.contains("还在跑")),
+        "{:?}",
+        app.status
+    );
 }
 
 #[test]
@@ -426,29 +447,44 @@ fn settings_toggle_update_check() {
     }
 }
 
-/// 设置「自动升级」（各家 CLI，倒数第二项）：默认开，←→ 切换，Esc 存进配置；关了检查新版本时写明要先开它。
+/// 审计第 4 条：打开设置什么都不改就关（Esc、点一下别处），不存设置：起来时设置没读到用的是默认值，
+/// 存了会把原来的设置和账号盖掉。只动「开机自动打开」（不在设置文件里）也不存。改过一项才存，存完再开再关又不存。
 #[test]
-fn settings_toggle_auto_upgrade() {
+fn closing_settings_without_changes_does_not_save() {
     let mut app = demo_app(Vendor::Claude);
-    assert!(app.config.auto_upgrade_clis, "默认开");
     press(&mut app, ',');
-    for _ in 0..8 {
+    app.key(key(KeyCode::Down));
+    app.key(key(KeyCode::Up));
+    assert!(app.key(key(KeyCode::Esc)).is_empty());
+    assert_eq!(app.overlay, Overlay::None);
+
+    press(&mut app, ',');
+    for _ in 0..2 {
         app.key(key(KeyCode::Down));
     }
+    let toggled = app.key(key(KeyCode::Right));
     assert!(
-        dump(&render(&mut app, 120, 30))
-            .contains("自动升级    ‹ 开 · 各家 CLI 没有对话在跑时升，不跨大版本 ›")
+        matches!(toggled.as_slice(), [Effect::SetAutostart(true)]),
+        "{toggled:?}"
     );
-    app.key(key(KeyCode::Left));
-    assert!(!app.config.auto_upgrade_clis);
-    assert!(dump(&render(&mut app, 120, 30)).contains("关 · 顶栏「更新」手动升"));
+    assert!(
+        app.mouse(
+            mouse(MouseEventKind::Down(MouseButton::Left), 1, 1),
+            Instant::now()
+        )
+        .is_empty()
+    );
+    assert_eq!(app.overlay, Overlay::None);
+
+    press(&mut app, ',');
+    app.key(key(KeyCode::Down));
     app.key(key(KeyCode::Right));
-    app.config.check_updates = false;
-    assert!(dump(&render(&mut app, 120, 30)).contains("开 · 要先开「检查新版本」"));
-    match app.key(key(KeyCode::Esc)).as_slice() {
-        [Effect::SaveConfig(cfg)] => assert!(cfg.auto_upgrade_clis),
-        other => panic!("{other:?}"),
-    }
+    assert!(matches!(
+        app.mouse(mouse(MouseEventKind::Down(MouseButton::Left), 1, 1), Instant::now()).as_slice(),
+        [Effect::SaveConfig(cfg)] if cfg.trash_days == 31
+    ));
+    press(&mut app, ',');
+    assert!(press(&mut app, 'q').is_empty(), "上次已经存过，这次没改");
 }
 
 /// 设置最后一项「回会话台」：默认 ⌃\，→ 依次换成 ⌃Q、⌃]、关，再转回 ⌃\；Esc 存进配置。

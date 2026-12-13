@@ -113,7 +113,8 @@ const GATEWAY: &str = "配了自己的服务地址（不是原厂的），密钥
 
 impl Found {
     /// 先看密钥实际发往哪：`base` 是配的服务地址（没配或空串是 `None`）。配了就按地址的域名认是哪家，
-    /// 认不出（自建网关、代理）就不查；没配按名字认的 `named`。名字也认不出的（别的 provider）不记。
+    /// 认不出（自建网关、代理）就不查，密钥记成网关的；没配按名字认的 `named`。名字也认不出的（别的 provider）
+    /// 不记跳过，但配了网关地址的密钥照样记成网关的。
     fn add_routed(
         &mut self,
         named: Vec<Provider>,
@@ -124,19 +125,19 @@ impl Found {
         let Some(base) = base.map(str::trim).filter(|b| !b.is_empty()) else {
             return self.add(named, origin, secret);
         };
-        match provider_of_url(base) {
-            Some(p) => self.add(p, origin, secret),
-            None if named.is_empty() => {}
-            None => {
-                let secret = Secret(secret.trim().to_owned());
-                if !secret.0.is_empty() && !self.gateway.contains(&secret) {
-                    self.gateway.push(secret);
-                }
-                self.skipped.push(Skipped {
-                    origin,
-                    reason: GATEWAY.to_owned(),
-                });
-            }
+        if let Some(p) = provider_of_url(base) {
+            return self.add(p, origin, secret);
+        }
+        // 网关的密钥：名字认不出也要记下，同一把在别处读到的（环境变量）不发给原厂。
+        let secret = Secret(secret.trim().to_owned());
+        if !secret.0.is_empty() && !self.gateway.contains(&secret) {
+            self.gateway.push(secret);
+        }
+        if !named.is_empty() {
+            self.skipped.push(Skipped {
+                origin,
+                reason: GATEWAY.to_owned(),
+            });
         }
     }
 

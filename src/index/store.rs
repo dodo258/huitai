@@ -433,6 +433,12 @@ fn and_terms(query: &str) -> Vec<&str> {
     out
 }
 
+/// 这个连接看到的库版本（`PRAGMA data_version`）：别的连接（同进程的另一个连接、别的会话台）提交过就变。
+pub(crate) fn data_version(conn: &Connection) -> io::Result<i64> {
+    conn.query_row("pragma data_version", [], |r| r.get(0))
+        .map_err(sql_err)
+}
+
 /// 一家一个账号的会话文件上次读时的状态和解析版本。
 pub(crate) fn stamps(
     conn: &Connection,

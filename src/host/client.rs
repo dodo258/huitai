@@ -10,17 +10,18 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::daemon::{prepare_dir, socket_path};
 use super::protocol::{
-    self, BoardInfo, Build, EndReason, HelloReply, HostEvent, HostedInfo, KIND_END, KIND_EVENT,
-    KIND_FOCUS, KIND_INPUT, KIND_OUTPUT, KIND_REQUEST, KIND_RESIZE, KIND_RESPONSE, Request,
-    Response, ScreenSnapshot,
+    self, BoardInfo, Build, EndReason, HelloReply, HostEvent, HostedInfo, KIND_CLIENT, KIND_END,
+    KIND_EVENT, KIND_FOCUS, KIND_INPUT, KIND_OUTPUT, KIND_REQUEST, KIND_RESIZE, KIND_RESPONSE,
+    Request, Response, ScreenSnapshot,
 };
 use super::pty;
+use super::scan::Boundary;
 use super::version;
 use crate::core::{BackKey, Config, SessionId};
 
@@ -239,22 +240,31 @@ pub struct Attachment {
 
 /// 往转发通道写输入和窗口大小，可以拿到别的线程用。
 #[derive(Clone)]
-pub struct AttachWriter(Arc<Mutex<UnixStream>>);
+pub struct AttachWriter {
+    stream: Arc<Mutex<UnixStream>>,
+    /// 守护进程给这次连接的编号（`KIND_CLIENT`，读转发通道时记下；旧版守护进程不发）。
+    client: Arc<OnceLock<u64>>,
+}
 
 impl AttachWriter {
+    /// 这次连接的编号，守护进程还没告诉（或旧版不告诉）时是 `None`。
+    pub fn client(&self) -> Option<u64> {
+        self.client.get().copied()
+    }
+
     pub fn input(&self, bytes: &[u8]) -> io::Result<()> {
-        let mut s = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut s = self.stream.lock().unwrap_or_else(PoisonError::into_inner);
         protocol::write_frame(&mut *s, KIND_INPUT, bytes)
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
-        let mut s = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut s = self.stream.lock().unwrap_or_else(PoisonError::into_inner);
         protocol::write_frame(&mut *s, KIND_RESIZE, &protocol::resize_payload(cols, rows))
     }
 
     /// 标签页到了前台（`true`）或被切走（`false`）。
     pub fn focus(&self, front: bool) -> io::Result<()> {
-        let mut s = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut s = self.stream.lock().unwrap_or_else(PoisonError::into_inner);
         protocol::write_frame(&mut *s, KIND_FOCUS, &[u8::from(front)])
     }
 }
@@ -283,7 +293,10 @@ pub fn attach(
     }
     // CLI 一启动就退出时，守护进程回完 Ok 紧接着发结束原因、关连接：这里照样往下走，结束原因由 recv 读出来。
     set_read_timeout(&stream, None)?;
-    let writer = AttachWriter(Arc::new(Mutex::new(stream.try_clone()?)));
+    let writer = AttachWriter {
+        stream: Arc::new(Mutex::new(stream.try_clone()?)),
+        client: Arc::default(),
+    };
     Ok(Attachment {
         reader: stream,
         writer,
@@ -305,6 +318,11 @@ impl Attachment {
             match frame.kind {
                 KIND_OUTPUT => return Ok(AttachMsg::Output(frame.payload)),
                 KIND_END => return Ok(AttachMsg::End(frame.json()?)),
+                KIND_CLIENT => {
+                    if let Ok(b) = <[u8; 8]>::try_from(&frame.payload[..]) {
+                        let _ = self.writer.client.set(u64::from_be_bytes(b));
+                    }
+                }
                 _ => continue,
             }
         }
@@ -605,7 +623,12 @@ fn detach_self(dir: &Path, id: &SessionId, writer: &AttachWriter) {
             }
         }
     }
-    let _ = request(dir, &Request::Detach { id: id.clone() });
+    // 带上自己的编号：这期间被别处接走了，就不能把接走的那个脱开。
+    let req = Request::Detach {
+        id: id.clone(),
+        client: writer.client(),
+    };
+    let _ = request(dir, &req);
 }
 
 /// 终端焦点上报：开、关，以及开着时终端发来的「到了前台」「被切走」。
@@ -656,6 +679,9 @@ fn forward(
     let mut first = true;
     // 我们自己在真终端开着焦点上报。
     let mut ours = false;
+    // 要开、还没开：输出停在序列中间时插进去会打断 CLI 的序列，等到停在完整处再补。
+    let mut focus_pending = false;
+    let mut boundary = Boundary::default();
     let result = loop {
         match att.recv(None) {
             Ok(AttachMsg::Output(bytes)) => {
@@ -669,11 +695,14 @@ fn forward(
                 let touched = std::mem::take(&mut modes.focus_touched) || first;
                 first = false;
                 let mut written = out.write_all(&bytes);
+                boundary.feed(&bytes);
                 if touched {
                     ours = !cli;
-                    if ours {
-                        written = written.and_then(|()| out.write_all(FOCUS_ON));
-                    }
+                    focus_pending = ours;
+                }
+                if focus_pending && boundary.clean() {
+                    focus_pending = false;
+                    written = written.and_then(|()| out.write_all(FOCUS_ON));
                 }
                 if let Err(e) = written.and_then(|()| out.flush()) {
                     break Err(e);
@@ -959,6 +988,12 @@ mod tests {
 
     /// 假守护进程：握手，收到 Attach 就回 Ok、一段输出和结束原因，然后马上关连接（CLI 一启动就退出时就是这样）。
     fn fake_daemon_that_hangs_up(dir: &Path) -> thread::JoinHandle<()> {
+        fake_daemon(dir, &[b"bye"])
+    }
+
+    /// 假守护进程：握手，收到 Attach 就回 Ok、按帧发 `frames`、再发结束原因，然后关连接。
+    fn fake_daemon(dir: &Path, frames: &[&[u8]]) -> thread::JoinHandle<()> {
+        let frames: Vec<Vec<u8>> = frames.iter().map(|f| f.to_vec()).collect();
         prepare_dir(dir).unwrap();
         let listener = std::os::unix::net::UnixListener::bind(socket_path(dir)).unwrap();
         thread::spawn(move || {
@@ -974,7 +1009,9 @@ mod tests {
             let _ = protocol::read_frame(&mut s).unwrap();
             let mut all = Vec::new();
             protocol::write_json(&mut all, KIND_RESPONSE, &Response::Ok).unwrap();
-            protocol::write_frame(&mut all, KIND_OUTPUT, b"bye").unwrap();
+            for f in &frames {
+                protocol::write_frame(&mut all, KIND_OUTPUT, f).unwrap();
+            }
             let end = EndReason::Exited { code: Some(3) };
             protocol::write_json(&mut all, KIND_END, &end).unwrap();
             s.write_all(&all).unwrap();
@@ -1073,7 +1110,14 @@ mod tests {
         let (dir, id) = (&host.dir, &host.id);
         let mut att = attach(dir, id, env(dir), 80, 24).unwrap();
         assert_eq!(
-            request(dir, &Request::Detach { id: id.clone() }).unwrap(),
+            request(
+                dir,
+                &Request::Detach {
+                    id: id.clone(),
+                    client: None
+                }
+            )
+            .unwrap(),
             Response::Ok
         );
         let mut out = Vec::new();
@@ -1268,7 +1312,13 @@ mod tests {
         let i = id.clone();
         thread::spawn(move || {
             thread::sleep(Duration::from_millis(500));
-            let _ = request(&d, &Request::Detach { id: i });
+            let _ = request(
+                &d,
+                &Request::Detach {
+                    id: i,
+                    client: None,
+                },
+            );
             let _ = done_tx.send(());
         });
         let mut out = Vec::new();
@@ -1286,13 +1336,35 @@ mod tests {
         );
     }
 
+    /// 第一帧停在 `ESC [31` 中间：补开焦点上报要等到 `m` 之后，不能插进 CLI 的序列里。
+    #[test]
+    fn focus_on_waits_until_output_stops_at_a_whole_sequence() {
+        let dir = TestDir::short("focusgap").at("d");
+        let server = fake_daemon(&dir, &[b"\x1b[?1004l\x1b[31", b"mX"]);
+        let mut att = attach(&dir, &SessionId::from("gap"), Vec::new(), 80, 24).unwrap();
+        server.join().unwrap();
+        let mut out = Vec::new();
+        forward(&mut att, &mut out, &AtomicBool::new(false)).unwrap();
+        let text = String::from_utf8_lossy(&out);
+        let on = text.find("\x1b[?1004h").expect("要补开焦点上报");
+        let red = text.find("\x1b[31mX").expect("CLI 的序列要完整");
+        assert!(on > red, "{text:?}");
+    }
+
     #[test]
     fn leaves_focus_reporting_to_a_cli_that_turned_it_on() {
         let host = host_with_cli();
         let (dir, id) = (&host.dir, &host.id);
         let mut att = attach(dir, id, env(dir), 80, 24).unwrap();
         assert_eq!(
-            request(dir, &Request::Detach { id: id.clone() }).unwrap(),
+            request(
+                dir,
+                &Request::Detach {
+                    id: id.clone(),
+                    client: None
+                }
+            )
+            .unwrap(),
             Response::Ok
         );
         let cli_focus = AtomicBool::new(false);

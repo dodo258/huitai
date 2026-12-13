@@ -686,6 +686,40 @@ fn gateway_address_in_file_key_in_env_is_not_sent() {
     assert!(fake.hits(P_MOONSHOT_CN) >= 1);
 }
 
+/// 名字认不出的自定义 provider 配了网关地址、密钥直接写在 `models.json` 里：同一把密钥放在 `DEEPSEEK_API_KEY`
+/// （没配 `DEEPSEEK_BASE_URL`）也不拿去查 DeepSeek，记成跳过。
+#[test]
+fn custom_provider_gateway_key_is_not_sent_from_env() {
+    const LAB: &str = "sk-gw-lab-0041";
+    let sb = Sandbox::new("gateway-custom");
+    let fake = Fake::start();
+    serve_typical(&fake);
+    sb.write(
+        ".pi/agent/models.json",
+        &format!(
+            r#"{{"providers": {{
+            "lab": {{"apiKey": "{LAB}", "baseUrl": "https://lab-gw.example.com/v1"}}
+        }}}}"#
+        ),
+    );
+    let env = |n: &str| (n == "DEEPSEEK_API_KEY").then(|| LAB.to_owned());
+    let found = find(&sb.accounts(), &env);
+    assert!(found.keys.is_empty(), "{:?}", found.keys);
+    let rows = sb.reader(&fake, NOW).read_all(&found.keys);
+    assert!(rows.is_empty(), "{rows:?}");
+    for (path, auth) in fake.seen.lock().unwrap().iter() {
+        assert!(!auth.contains(LAB), "网关密钥发给了 {path}");
+    }
+    assert!(
+        found
+            .skipped
+            .iter()
+            .any(|s| s.origin.place == "环境变量 DEEPSEEK_API_KEY"),
+        "{:?}",
+        found.skipped
+    );
+}
+
 /// Hermes 的 `kimi-coding` 随密钥走 Kimi Code 或 Moonshot 开放平台：旧的开放平台密钥查到 Moonshot 余额时顶栏照样认；
 /// `kimi-coding-cn` 是 Moonshot 国内。
 #[test]

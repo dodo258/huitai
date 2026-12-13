@@ -1,7 +1,7 @@
 //! 动作线程：开标签页、新建、恢复、删除这些会动外部的活（[`Job`]），由 [`Worker`] 一件件做。
 
 use super::*;
-use crate::index::Edit;
+use crate::index::Rescanner;
 
 /// 交给动作线程的活。
 pub(super) enum Job {
@@ -15,6 +15,11 @@ pub(super) enum Job {
     /// 补取托管列表（交回 [`Msg::Learned`]）。
     Learn,
     Kill(SessionId),
+    /// 新建的对话认领到了列表里的真实 id（临时 id，真实 id，项目目录）：标签页记录换成真实 id 和 `ai attach <真实 id>`。
+    Rekey(SessionId, SessionId, PathBuf),
+    /// 守护进程里这个 id 的 CLI 退出了：它和认领到它的那几条对话的标签页记录删掉（R 不再去开接不上的）。
+    /// 排到这会儿又托管上了（自动继续重开、别处又打开）的不删。
+    Exited(SessionId, Vec<SessionId>),
     /// 撞额度的对话到点了：结束卡在上限上的进程（托管 id），带「继续」重开，记下这次上限（可继续时刻）。
     AutoContinue(Box<Entry>, SessionId, i64),
     Trash(Box<Entry>),
@@ -81,18 +86,26 @@ impl Opener for Watched<'_> {
 }
 
 /// 开标签页、结束、回收站这类可能慢的动作，排队在一个线程里做，结果用一句话报回。
-pub(super) fn job_worker(ctx: Ctx, index: Index, tx: Sender<Msg>) -> Sender<Job> {
+pub(super) fn job_worker(
+    ctx: Ctx,
+    index: Index,
+    rescanner: Rescanner,
+    tx: Sender<Msg>,
+) -> Sender<Job> {
     let (req, rx) = mpsc::channel::<Job>();
     thread::spawn(move || {
         let opener = opener::opener_for(&ctx.terminal, |k| std::env::var(k).ok());
         let mut worker = Worker {
             ctx,
             index,
+            rescanner,
             opener,
             tx,
         };
         for job in rx {
-            let msg = worker.run(job);
+            let Some(msg) = worker.run(job) else {
+                continue;
+            };
             if worker.tx.send(msg).is_err() {
                 return;
             }
@@ -104,6 +117,8 @@ pub(super) fn job_worker(ctx: Ctx, index: Index, tx: Sender<Msg>) -> Sender<Job>
 pub(super) struct Worker {
     pub(super) ctx: Ctx,
     pub(super) index: Index,
+    /// 删除、恢复、放回之后叫后台这家整家重扫、补建正文（厂商目录可能没动，监听等不来事件，审计第 16 条）。
+    pub(super) rescanner: Rescanner,
     pub(super) opener: Box<dyn Opener>,
     pub(super) tx: Sender<Msg>,
 }
@@ -113,7 +128,8 @@ impl Worker {
         Tabs::load(&self.ctx.data_dir.join("tabs.json"))
     }
 
-    fn run(&mut self, job: Job) -> Msg {
+    /// 做一件活，返回要报给界面的一句话；悄悄做的（改标签页记录）没出错就是 `None`。
+    pub(super) fn run(&mut self, job: Job) -> Option<Msg> {
         let result = match job {
             Job::Git(dir) => {
                 let args = [
@@ -123,7 +139,20 @@ impl Worker {
                     "--short".as_ref(),
                 ];
                 let out = exec::run("git", &args, None, CHILD_TIMEOUT).map_err(|e| e.to_string());
-                return Msg::Git(dir, out);
+                return Some(Msg::Git(dir, out));
+            }
+            Job::Rekey(temp, real, cwd) => {
+                let cmd = opener::attach_command(&self.ctx.exe, &real, &cwd);
+                let r = self.tabs().and_then(|mut t| t.rekey(&temp, real, cmd));
+                return r
+                    .err()
+                    .map(|e| Msg::Status(format!("标签页记录没改成：{e}")));
+            }
+            Job::Exited(hosted, records) => {
+                return self
+                    .forget_exited(&hosted, &records)
+                    .err()
+                    .map(|e| Msg::Status(format!("标签页记录没删成：{e}")));
             }
             Job::Open(e) => self.open(&e),
             Job::New(v, cwd) => self.new_session(v, &cwd),
@@ -131,10 +160,10 @@ impl Worker {
             Job::ResumeInterrupted(entries) => self.resume_interrupted(&entries),
             Job::Dismiss(id) => self.dismiss(&[id]).map(|()| "已移出「被中断」".to_owned()),
             Job::Restarted(id) => match self.dismiss_quietly(&[id]) {
-                Ok(list) => return Msg::Interrupted(list),
+                Ok(list) => return Some(Msg::Interrupted(list)),
                 Err(e) => Err(e),
             },
-            Job::Learn => return Msg::Learned(hosted_list(&self.ctx)),
+            Job::Learn => return Some(Msg::Learned(hosted_list(&self.ctx))),
             Job::Kill(id) => self.kill(&id),
             Job::AutoContinue(e, hosted, at) => self.auto_continue(&e, &hosted, at),
             Job::Trash(e) => self.trash(&e),
@@ -145,7 +174,29 @@ impl Worker {
             Job::Copy(e) => self.copy_resume(&e),
             Job::Export(e) => self.export(&e),
         };
-        Msg::Status(result.unwrap_or_else(|e| format!("没做成：{e}")))
+        Some(Msg::Status(
+            result.unwrap_or_else(|e| format!("没做成：{e}")),
+        ))
+    }
+
+    /// 见 [`Job::Exited`]：`hosted` 和 `records` 都不在守护进程里了，才删 `records` 的标签页记录。
+    pub(super) fn forget_exited(
+        &self,
+        hosted: &SessionId,
+        records: &[SessionId],
+    ) -> io::Result<()> {
+        let now = hosted_list(&self.ctx);
+        if now
+            .iter()
+            .any(|h| h.id == *hosted || records.contains(&h.id))
+        {
+            return Ok(());
+        }
+        let mut tabs = self.tabs()?;
+        for id in records {
+            tabs.forget(id)?;
+        }
+        Ok(())
     }
 
     /// `c`：恢复命令（厂商 CLI 自己的，不经会话台托管）写进剪贴板。
@@ -175,8 +226,17 @@ impl Worker {
         let s = &e.session;
         let (id, cmd, fresh) = attach_existing(&self.ctx, &self.ctx.sources()?, s)?;
         let tab = opener::tab_title(s.vendor, &self.ctx.label(&s.cwd), Some(e.title()));
+        // 认领到临时 id 下的：标签页按列表里的真实 id 记（别的会话台认领的，这边的记录可能还在临时 id 下，先改过来）。
+        // 只有自己的 id（`fresh` 只会是它）才可能撤登记，所以撤的时候用哪个 id 都一样。
+        if id != s.id {
+            self.tabs()?.rekey(
+                &id,
+                s.id.clone(),
+                opener::attach_command(&self.ctx.exe, &s.id, &s.cwd),
+            )?;
+        }
         // 被中断的单条 ⏎ 只打开不发话；CLI 真起来了守护进程才把它移出被中断（见 `Loop::host_event`）。
-        let outcome = self.open_tab(&id, &cmd, &tab, fresh)?;
+        let outcome = self.open_tab(&s.id, &cmd, &tab, fresh)?;
         let title = truncate(e.title(), 24);
         Ok(match outcome {
             Outcome::Focused => format!("已切到「{title}」"),
@@ -193,33 +253,45 @@ impl Worker {
         Ok(format!("已在 {} 新开 {v} 对话", self.ctx.label(cwd)))
     }
 
-    /// 把上次开着的标签全部重开。守护进程可能重启过，先把每条重新登记托管。
-    fn restore_tabs(&self) -> io::Result<String> {
-        let records = self.tabs()?.records().clone();
-        if records.is_empty() {
-            return Ok("没有记着的标签页".to_owned());
-        }
-        let sources = self.ctx.sources()?;
+    /// 把上次开着的标签全部重开。守护进程托管着的直接接回去；不托管、列表里有的（守护进程重启过）按
+    /// [`attach_existing`] 重新登记再开（认领到临时 id 下、还在跑的接那个临时 id）；既不托管、列表里也没有的
+    /// （新建时的临时 id 进程已经退了）开了也接不上，不开、把记录删掉（审计第 14 条）。
+    pub(super) fn restore_tabs(&self) -> io::Result<String> {
+        let mut tabs = self.tabs()?;
+        let records = tabs.records().clone();
         let hosted: HashSet<SessionId> = hosted_list(&self.ctx).into_iter().map(|h| h.id).collect();
+        let mut listed = HashMap::new();
         for v in Vendor::ALL {
             for e in self.index.list(v)? {
                 if records.contains_key(&e.session.id) {
-                    register_resume(&self.ctx, &sources, &e.session)?;
+                    listed.insert(e.session.id.clone(), e.session);
                 }
             }
         }
+        let (keep, stale) = restore_plan(records.keys(), &hosted, |id| listed.contains_key(id));
+        for id in &stale {
+            tabs.forget(id)?;
+        }
+        if keep.is_empty() {
+            return Ok("没有记着的标签页".to_owned());
+        }
+        let sources = self.ctx.sources()?;
         // 一条一条开，一条失败不影响别的；没开成的撤掉这次新登记的托管。
-        let failed = records
+        let failed = keep
             .iter()
-            .filter(|(id, rec)| {
-                let fresh = !hosted.contains(*id);
-                self.open_tab(id, &rec.command(), &rec.title, fresh)
-                    .is_err()
+            .filter(|id| {
+                let rec = &records[*id];
+                let opened = match listed.get(*id).filter(|_| !hosted.contains(*id)) {
+                    Some(s) => attach_existing(&self.ctx, &sources, s)
+                        .and_then(|(_, cmd, fresh)| self.open_tab(id, &cmd, &rec.title, fresh)),
+                    None => self.open_tab(id, &rec.command(), &rec.title, false),
+                };
+                opened.is_err()
             })
             .count();
         Ok(match failed {
-            0 => format!("已恢复 {} 个标签页", records.len()),
-            n => format!("恢复了 {} 个，{n} 个没打开", records.len() - n),
+            0 => format!("已恢复 {} 个标签页", keep.len()),
+            n => format!("恢复了 {} 个，{n} 个没打开", keep.len() - n),
         })
     }
 
@@ -258,6 +330,14 @@ impl Worker {
         resume_at: i64,
     ) -> io::Result<String> {
         let s = &e.session;
+        // 先认领这一次上限：开关已经关了（可能是别的会话台里关的）、或别的会话台已经接着做了，就不做（审计第 5 条）。
+        // 认领时已记下「继续过」，之后没做成也不再自动试，免得一次上限开出好几份。
+        if !self.index.claim_continue(s.vendor, &s.id, resume_at)? {
+            return Ok(format!(
+                "「{}」的自动继续已关掉或别的会话台已经接着做了，这边不再做",
+                truncate(e.title(), 16)
+            ));
+        }
         if hosted_list(&self.ctx).iter().any(|h| h.id == *hosted) {
             self.kill(hosted)?;
             self.wait_gone(hosted)?;
@@ -267,8 +347,6 @@ impl Worker {
         let tab = opener::tab_title(s.vendor, &self.ctx.label(&s.cwd), Some(e.title()));
         let (cmd, _) = register_continue(&self.ctx, &sources, s, AUTO_CONTINUE_MESSAGE)?;
         self.open_tab(&s.id, &cmd, &tab, true)?;
-        self.index
-            .annotate(s.vendor, &s.id, Edit::Continued(resume_at))?;
         self.relist(s.vendor);
         Ok(format!(
             "「{}」到了额度重置时间，已自动继续",
@@ -356,10 +434,14 @@ impl Worker {
         }
     }
 
-    fn trash(&self, e: &Entry) -> io::Result<String> {
+    pub(super) fn trash(&self, e: &Entry) -> io::Result<String> {
+        // 界面按的时候没在跑，排队到这会儿可能已经起来了：再用托管列表核一次（审计第 2 条）。
+        if self.still_running(&e.session)? {
+            return Err(io::Error::other("对话还在跑，先在它的标签页里结束再删"));
+        }
         let sources = self.ctx.sources()?;
         let entry = source_of(&sources, &e.session)?.trash(&e.session)?;
-        self.relist(e.session.vendor);
+        self.changed(e.session.vendor);
         let title = truncate(e.title(), 24);
         Ok(if entry.hide_only {
             format!("已隐藏「{title}」，u 恢复")
@@ -372,7 +454,7 @@ impl Worker {
     fn put_back(&self, e: &Entry) -> io::Result<String> {
         let sources = self.ctx.sources()?;
         let original = source_of(&sources, &e.session)?.put_back(&e.session)?;
-        self.relist(e.session.vendor);
+        self.changed(e.session.vendor);
         if !self.ctx.terminal.has_tabs() {
             return Ok("已放回 Claude 目录，⏎ 接着聊".to_owned());
         }
@@ -393,7 +475,7 @@ impl Worker {
         };
         let sources = self.ctx.sources()?;
         source_for(&sources, v)?.restore(&entry)?;
-        self.relist(v);
+        self.changed(v);
         let title = self
             .index
             .list(v)?
@@ -408,6 +490,37 @@ impl Worker {
         self.index.refresh_vendor(v);
         let _ = self.tx.send(Msg::Index(Update::Listed(v)));
     }
+
+    /// 删除、恢复、放回之后：列表马上刷新，再叫后台这家整家重扫、补建正文索引（做完自己报 `Searchable`）。
+    fn changed(&self, v: Vendor) {
+        self.relist(v);
+        self.rescanner.vendor(v);
+    }
+
+    /// 守护进程托管着这条对话（在跑，或刚登记、CLI 马上要起来）：它自己的 id、认领到它的临时 id，
+    /// 或按打开时的同一套判断（[`hosted_alias`]）它可能就是哪个在跑的临时 id 那条、还没认领下来
+    /// （新建的 Kimi 这类认领前界面显示已停，那个进程正写着它的目录，审计第 2 条）。
+    fn still_running(&self, s: &Session) -> io::Result<bool> {
+        let hosted = hosted_list(&self.ctx);
+        let listed = self.index.list(s.vendor)?;
+        // 先 known 后 claims，和主循环同一个顺序拿锁。
+        let known = lock(&self.ctx.known);
+        let claims = lock(&self.ctx.claims);
+        let bound_to = |h: &HostedInfo| claims.bound().get(&h.id).is_some_and(|b| b.real == s.id);
+        Ok(hosted.iter().any(|h| h.id == s.id || bound_to(h))
+            || hosted_alias(s, &hosted, &known, &claims, &listed) != Hosted::Own)
+    }
+}
+
+/// R 恢复哪些标签页记录：托管着（CLI 在跑或刚登记）或列表里有的留着，其余（新建时的临时 id、进程退了、列表里也没有）
+/// 开了也接不上，删掉。返回（要开的，要删的）。
+pub(super) fn restore_plan<'a>(
+    ids: impl Iterator<Item = &'a SessionId>,
+    hosted: &HashSet<SessionId>,
+    listed: impl Fn(&SessionId) -> bool,
+) -> (Vec<SessionId>, Vec<SessionId>) {
+    ids.cloned()
+        .partition(|id| hosted.contains(id) || listed(id))
 }
 
 /// 把文字放进系统剪贴板。

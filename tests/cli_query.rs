@@ -556,3 +556,29 @@ fn help_lists_both_commands() {
     let s = text(&out.stdout);
     assert!(s.contains("--vendor") && s.contains("--json"), "{s}");
 }
+
+/// `ai list`/`ai search` 只读：回收站里过期的条目不清（清理只在会话台启动时做）。
+#[test]
+fn query_commands_never_purge_the_trash() {
+    let home = home("cli-query-no-purge");
+    build_index(&home);
+    let trash = Trash::new(data_dir(&home).join("trash"));
+    let file = home.join("old.jsonl");
+    fs::write(&file, "旧对话").unwrap();
+    let mut entry = trash
+        .move_in(Vendor::Pi, "old", std::slice::from_ref(&file))
+        .unwrap();
+    entry.trashed_at = SystemTime::now() - Duration::from_secs(31 * 86_400);
+    fs::write(
+        entry.dir.join("entry.json"),
+        serde_json::to_vec(&entry).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(trash.list().unwrap()[0].trashed_at, entry.trashed_at);
+
+    for args in [&["list"][..], &["search", "登录"]] {
+        let out = ai(&home, args);
+        assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
+        assert_eq!(trash.list().unwrap().len(), 1, "{args:?} 清了回收站");
+    }
+}

@@ -236,6 +236,36 @@ fn program_status_working_after_waiting_turns_the_lamp_back_to_running() {
     assert_eq!(lamps.state(&id), SessionState::Running);
 }
 
+/// 审计第 6 条：同一次写入里先报 blocked、再报 working：最后一个说了算，灯是在跑，不能被排在后面的旧等你盖成刚做完。
+#[test]
+fn blocked_then_working_in_one_write_keeps_the_lamp_running() {
+    let host = TestHost::start();
+    host.file(
+        "f.bin",
+        b"\x1b]7501;state=blocked:app=hermes\x1b\\ask\x1b]7501;state=working:app=hermes\x1b\\END",
+    );
+    let id = host.spawn("flip", &format!("{RAW} cat f.bin; sleep 60"));
+    let mut events = host.subscribe();
+    let mut lamps = Notifier::new();
+    let _att = host.attach(&id, COLS, ROWS);
+    feed_lamps(&mut events, &mut lamps, "working 的有输出", |e| {
+        matches!(e, HostEvent::Output { .. })
+    });
+    // 同一批事件里被盖掉的等你不能跟在后面到（到了灯就成了刚做完）。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+        match events.next(Some(left)) {
+            Ok(Some(e)) => {
+                if let Some((id, a)) = huitai::ui::activity(e) {
+                    lamps.notify(id, a, std::time::Instant::now());
+                }
+            }
+            _ => break,
+        }
+    }
+    assert_eq!(lamps.state(&id), SessionState::Running);
+}
+
 #[test]
 fn gemini_action_required_title_turns_the_lamp_to_waiting() {
     let host = TestHost::start();
@@ -321,6 +351,98 @@ fn second_attach_takes_over_and_first_is_told() {
     assert!(host.info(&id).unwrap().attached);
 }
 
+/// A 接着、输出积压着没读走（结束原因排在后面发不出去）时 B 接管：之后 A 发的输入、窗口大小都到不了 PTY。
+#[test]
+fn replaced_client_input_and_resize_do_not_reach_the_cli() {
+    let host = TestHost::start();
+    let mut big = Vec::new();
+    for i in 0..20_000 {
+        big.extend_from_slice(format!("line {i}\r\n").as_bytes());
+    }
+    host.file("big.bin", &big);
+    let id = host.spawn(
+        "takeover",
+        &format!("{RAW} cat big.bin; printf READY; exec cat -v"),
+    );
+    // A 一直不读：一大段输出把它的 socket 塞满，守护进程给它的写线程卡着。
+    let a = host.attach(&id, COLS, ROWS);
+    let deadline = std::time::Instant::now() + WAIT;
+    while !screen_lines(&host, &id).contains("READY") {
+        assert!(std::time::Instant::now() < deadline, "等不到 CLI 输出完");
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    let mut b = host.attach(&id, 80, 20);
+    let mut seen = Seen::new(80, 20);
+    read_snapshot(&mut b, &mut seen);
+    // 被接走后 A 再发：连接那头可能已经不收了，写失败也不管。
+    let _ = a.writer().input(b"AAA");
+    let _ = a.writer().resize(33, 7);
+    thread::sleep(Duration::from_millis(300));
+    b.writer().input(b"BBB").unwrap();
+    read_until(&mut b, &mut seen, "B 的输入回显", |s| {
+        s.live_text().contains("BBB")
+    });
+    assert!(
+        !seen.live_text().contains("AAA"),
+        "A 的输入到了 CLI：{:?}",
+        seen.live_text()
+    );
+    match huitai::host::snapshot(&host.dir, &id, None).unwrap() {
+        huitai::host::Snapshot::Screen(s) => assert_eq!((s.cols, s.rows), (80, 20), "A 改了尺寸"),
+        huitai::host::Snapshot::Unchanged => unreachable!("没带版本号"),
+    }
+}
+
+/// attach 客户端脱离自己时带着编号：它已经被 B 接走，就不能把 B 脱开。
+#[test]
+fn detach_with_a_stale_client_number_leaves_the_new_tab_alone() {
+    let host = TestHost::start();
+    let id = host.spawn("stale", &format!("{RAW} printf hi; sleep 60"));
+    let mut a = host.attach(&id, COLS, ROWS);
+    let mut seen = Seen::new(COLS, ROWS);
+    read_snapshot(&mut a, &mut seen);
+    let old = a.writer().client().expect("守护进程告诉了编号");
+
+    let mut b = host.attach(&id, COLS, ROWS);
+    let mut seen_b = Seen::new(COLS, ROWS);
+    read_snapshot(&mut b, &mut seen_b);
+    assert_ne!(b.writer().client(), Some(old));
+    assert_eq!(
+        host.request(&Request::Detach {
+            id: id.clone(),
+            client: Some(old)
+        }),
+        Response::Ok
+    );
+    // B 还接着：再给它发一次输入也收得到回应之前，先确认登记表里仍是接着的，且 B 没收到结束原因。
+    assert!(host.info(&id).unwrap().attached);
+    assert!(matches!(
+        b.recv(Some(Duration::from_millis(300))),
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
+    ));
+    // 带对编号的照常脱开。
+    let current = b.writer().client();
+    assert_eq!(
+        host.request(&Request::Detach {
+            id: id.clone(),
+            client: current
+        }),
+        Response::Ok
+    );
+    read_until(&mut b, &mut seen_b, "被要求退出", |s| s.end.is_some());
+    assert_eq!(seen_b.end, Some(AttachMsg::End(EndReason::Detached)));
+}
+
+fn screen_lines(host: &TestHost, id: &SessionId) -> String {
+    match huitai::host::snapshot(&host.dir, id, None).unwrap() {
+        huitai::host::Snapshot::Screen(s) => {
+            s.lines.iter().flatten().map(|r| r.text.as_str()).collect()
+        }
+        huitai::host::Snapshot::Unchanged => unreachable!("没带版本号"),
+    }
+}
+
 #[test]
 fn cli_exit_is_reaped_and_reported() {
     let host = TestHost::start();
@@ -356,7 +478,10 @@ fn detach_request_keeps_cli_running_and_kill_ends_it() {
     let pid = host.info(&id).unwrap().pid.unwrap();
 
     assert_eq!(
-        host.request(&Request::Detach { id: id.clone() }),
+        host.request(&Request::Detach {
+            id: id.clone(),
+            client: None
+        }),
         Response::Ok
     );
     read_until(&mut att, &mut seen, "被要求退出", |s| s.end.is_some());

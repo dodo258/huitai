@@ -308,9 +308,41 @@ impl Notes {
         Ok(added)
     }
 
+    /// 认领这一次上限（可继续时刻 `resume_at`）的自动继续：在文件锁里重读标注，这条的自动继续还开着、
+    /// 这一次和之后的上限都还没续过，才记下「已续过」并返回 `true`；别的会话台关掉了开关或已经认领过，返回 `false`、不写。
+    /// 两种情况内存里的标注都换成刚读到的。
+    pub(crate) fn claim_continue(
+        &mut self,
+        vendor: Vendor,
+        id: &str,
+        resume_at: i64,
+    ) -> io::Result<bool> {
+        let key = (vendor, id.to_owned());
+        self.update_if(|st| {
+            let Some(note) = st.map.get_mut(&key) else {
+                return false;
+            };
+            // 已续过这一次或更晚的一次：迟到的旧任务（别的会话台排队到现在的）不能再认领。
+            if !note.auto_continue || note.continued.is_some_and(|c| c >= resume_at) {
+                return false;
+            }
+            note.apply(Edit::Continued(resume_at));
+            true
+        })
+    }
+
     /// 先重读文件再改、写回，别的会话台进程刚改的不会被盖掉。读到写回整段持文件锁：
     /// 两个会话台同时改，后一个等前一个写完再读，不会各自基于同一份旧内容写、互相覆盖。
     fn update(&mut self, change: impl FnOnce(&mut State)) -> io::Result<()> {
+        self.update_if(|st| {
+            change(st);
+            true
+        })
+        .map(drop)
+    }
+
+    /// 同 [`Notes::update`]，`change` 返回 `false` 时不写回（内存里仍换成刚读到的）。返回写没写。
+    fn update_if(&mut self, change: impl FnOnce(&mut State) -> bool) -> io::Result<bool> {
         let _lock = lock_exclusive(&self.path.with_file_name(LOCK_NAME))?;
         let more_path = self.path.with_file_name(MORE_FILE_NAME);
         // 文件被改坏了：已改名留底，以内存里的为准写回。
@@ -320,7 +352,10 @@ impl Notes {
             (Some(main), Some(more)) => merge(main, more),
             _ => self.state.clone(),
         };
-        change(&mut state);
+        if !change(&mut state) {
+            self.state = state;
+            return Ok(false);
+        }
         // 先写另一份：中途失败时搬过去的标注两边都有，不会两边都没有。
         let (main, more) = split(&state);
         if !(more.map.is_empty() && more.unknown.is_empty() && !more_path.exists()) {
@@ -328,7 +363,7 @@ impl Notes {
         }
         write(&self.path, &main)?;
         self.state = state;
-        Ok(())
+        Ok(true)
     }
 }
 

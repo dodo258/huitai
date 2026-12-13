@@ -272,36 +272,33 @@ fn unknown_methods_and_unparsable_versions_are_not_new() {
     assert_eq!(s[0].newer(), None, "本机版本问不出就不标新版");
 }
 
-/// 本机从什么时候起落后记进缓存（自带更新的几家要等满 24 小时）：同一版再查不变，又出了更新的版本、本机还没跟上也不变；
-/// 旧缓存里没记的从读到那一刻算起。
+/// 去掉自动升级前写的缓存每家带 `seen_at`（等满 24 小时用的）：照常读，不满 20 小时不联网，写回时不再带它。
 #[test]
-fn remembers_when_a_version_was_first_seen() {
+fn reads_cache_written_before_auto_upgrade_was_removed() {
     let fake = Fake::start();
-    fake.route("/@openai/codex/latest", 200, r#"{"version":"0.172.0"}"#);
-    let dir = TestDir::new("seen");
-    let bases = Bases::at(&fake.origin);
-    let codex = || vec![npm(Vendor::Codex, "@openai/codex", "0.171.0")];
-    let seen = |now| check(&dir, codex(), now, &bases, T)[0].seen_at;
-    assert_eq!(seen(NOW), Some(NOW));
-    let later = NOW + CHECK_EVERY.as_secs() + 1;
-    assert_eq!(seen(later), Some(NOW), "同一版再查到不重算");
-    fake.route("/@openai/codex/latest", 200, r#"{"version":"0.173.0"}"#);
-    let again = later + CHECK_EVERY.as_secs() + 1;
-    assert_eq!(
-        seen(again),
-        Some(NOW),
-        "又出了新版、本机还是 0.171.0：落后从第一次查到新版算，不重算（审查退回第 1 轮）"
-    );
-
-    // 旧版会话台写的缓存没有 seen_at：读到时从现在算，不当成早就出来了。
-    let key = huitai::clis::feed_for(&codex()[0], std::env::consts::ARCH)
+    let dir = TestDir::new("old-cache");
+    let codex = npm(Vendor::Codex, "@openai/codex", "0.171.0");
+    let key = huitai::clis::feed_for(&codex, std::env::consts::ARCH)
         .unwrap()
         .key();
     fs::write(
         dir.join(CACHE_FILE),
-        format!(r#"{{"codex":{{"feed":"{key}","checked_at":{NOW},"latest":"0.172.0"}}}}"#),
+        format!(
+            r#"{{"codex":{{"feed":"{key}","checked_at":{NOW},"latest":"0.172.0","seen_at":{NOW}}}}}"#
+        ),
     )
     .unwrap();
-    assert_eq!(seen(NOW + 5), Some(NOW + 5));
-    assert_eq!(seen(NOW + 50), Some(NOW + 5), "记下后不再变");
+    let bases = Bases::at(&fake.origin);
+    let s = check(&dir, vec![codex.clone()], NOW + 60, &bases, T);
+    assert_eq!(s[0].newer(), Some("0.172.0"));
+    assert!(fake.seen.lock().unwrap().is_empty(), "缓存没过期，不联网");
+
+    fake.route("/@openai/codex/latest", 200, r#"{"version":"0.173.0"}"#);
+    let later = NOW + CHECK_EVERY.as_secs() + 1;
+    assert_eq!(
+        check(&dir, vec![codex], later, &bases, T)[0].newer(),
+        Some("0.173.0")
+    );
+    let text = fs::read_to_string(dir.join(CACHE_FILE)).unwrap();
+    assert!(!text.contains("seen_at"), "{text}");
 }

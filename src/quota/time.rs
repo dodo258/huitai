@@ -1,11 +1,8 @@
 //! 时间小工具：RFC 3339 解析、Unix 秒与 SystemTime 互转、本地今天零点。
 
-use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
-
-use crate::core::exec;
 
 pub fn to_secs(t: SystemTime) -> i64 {
     match t.duration_since(UNIX_EPOCH) {
@@ -71,34 +68,44 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146097 + doe - 719468
 }
 
-/// `now` 所在本地日的零点（Unix 秒）。`utc_offset_secs` 是本地时区相对 UTC 的偏移。
-pub fn local_midnight(now: SystemTime, utc_offset_secs: i64) -> i64 {
-    let local = to_secs(now) + utc_offset_secs;
-    local - local.rem_euclid(86400) - utc_offset_secs
+/// `now` 所在本地日的零点（Unix 秒）。`utc_offset_secs` 给了就按这个固定偏移算（测试用）；`None` 按本机时区的
+/// 日历算：零点和现在可能不在同一个偏移（夏令时切换那天），每次都按系统时区规则重新算，不缓存。
+pub fn local_midnight(now: SystemTime, utc_offset_secs: Option<i64>) -> i64 {
+    match utc_offset_secs {
+        Some(offset) => fixed_midnight(now, offset),
+        // 系统取不到本地时间（极少见）按 UTC。
+        None => system_midnight(now).unwrap_or_else(|| fixed_midnight(now, 0)),
+    }
 }
 
-/// 本机时区偏移（秒）。标准库取不到时区，用 `date +%z` 读一次；读不到按 UTC。
-pub fn local_utc_offset() -> i64 {
-    static OFFSET: OnceLock<i64> = OnceLock::new();
-    *OFFSET.get_or_init(|| {
-        exec::run("date", &["+%z"], None, Duration::from_secs(2))
-            .ok()
-            .and_then(|out| parse_offset(out.trim()))
-            .unwrap_or(0)
-    })
+fn fixed_midnight(now: SystemTime, offset: i64) -> i64 {
+    let local = to_secs(now) + offset;
+    local - local.rem_euclid(86400) - offset
 }
 
-/// `+0800` → 28800。
-fn parse_offset(s: &str) -> Option<i64> {
-    if s.len() != 5 {
+// libc crate 在 macOS 上没声明它；系统 libc 里有（time.h）。
+unsafe extern "C" {
+    fn tzset();
+}
+
+/// 按本机时区（`TZ` 或系统设置）把 `now` 换成本地日历，时分秒归零再换回 Unix 秒。
+fn system_midnight(now: SystemTime) -> Option<i64> {
+    let t: libc::time_t = to_secs(now);
+    // SAFETY: tzset 只重读时区设置；会话台不在别的线程改 TZ。每次都调，开着跨过时区变化也跟得上。
+    unsafe { tzset() };
+    // SAFETY: tm 是纯数据结构体，全零是合法值；localtime_r 只写进我们给的 tm，失败返回空指针。
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
         return None;
     }
-    let sign = match &s[..1] {
-        "+" => 1,
-        "-" => -1,
-        _ => return None,
-    };
-    Some(sign * (s[1..3].parse::<i64>().ok()? * 3600 + s[3..5].parse::<i64>().ok()? * 60))
+    tm.tm_hour = 0;
+    tm.tm_min = 0;
+    tm.tm_sec = 0;
+    // 让 mktime 自己判断零点那一刻是不是夏令时。
+    tm.tm_isdst = -1;
+    // SAFETY: mktime 只读写我们给的 tm。
+    let midnight = unsafe { libc::mktime(&mut tm) };
+    (midnight != -1).then_some(midnight)
 }
 
 #[cfg(test)]
@@ -150,10 +157,7 @@ mod tests {
     fn midnight_respects_offset() {
         // 2026-11-20T14:29:53Z = 北京时间 22:29:53，本地零点 = 2026-11-19T16:00:00Z。
         let now = from_secs(1_795_184_993);
-        assert_eq!(local_midnight(now, 8 * 3600), 1_795_104_000);
-        assert_eq!(local_midnight(now, 0), 1_795_104_000 + 8 * 3600);
-        assert_eq!(parse_offset("+0800"), Some(28800));
-        assert_eq!(parse_offset("-0530"), Some(-19800));
-        assert_eq!(parse_offset("CST"), None);
+        assert_eq!(local_midnight(now, Some(8 * 3600)), 1_795_104_000);
+        assert_eq!(local_midnight(now, Some(0)), 1_795_104_000 + 8 * 3600);
     }
 }

@@ -98,7 +98,12 @@ pub(crate) fn clip(p: Part) -> Part {
 
 fn cut(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
-        Some((i, _)) => format!("{}…", &text[..i]),
+        Some((i, _)) => {
+            // format! 边拼边扩，容量能到长度的两倍；截短的大消息缩回实际长度再存。
+            let mut s = format!("{}…", &text[..i]);
+            s.shrink_to_fit();
+            s
+        }
         None => text.to_owned(),
     }
 }
@@ -163,6 +168,28 @@ mod tests {
 
     fn temp_file(name: &str) -> TestDir {
         TestDir::new(name).at("a.jsonl")
+    }
+
+    #[test]
+    fn clip_gives_back_the_memory_of_a_big_message() {
+        let big = || "字".repeat(512 * 1024 / 3);
+        let Part::Message(m) = clip(Part::Message(PreviewMessage {
+            role: Role::Assistant,
+            text: big(),
+            at: None,
+        })) else {
+            unreachable!()
+        };
+        assert_eq!(m.text.chars().count(), MESSAGE_CHARS + 1);
+        assert!(
+            m.text.capacity() <= m.text.len() + 16,
+            "{}",
+            m.text.capacity()
+        );
+        let Part::ToolResult { text } = clip(Part::ToolResult { text: big() }) else {
+            unreachable!()
+        };
+        assert!(text.capacity() <= text.len() + 16, "{}", text.capacity());
     }
 
     fn lines_parts(v: &Value) -> Vec<Part> {

@@ -14,7 +14,7 @@ pub struct Plan {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum How {
-    /// 它自带自动更新（Claude 原生/npm、Kimi 原生/npm、Gemini npm、agy curl），先交给它自己。
+    /// 它自带自动更新（Claude 原生/npm、Kimi 原生/npm、Gemini npm、agy curl）；主人点了也由会话台替它跑。
     SelfUpdates,
     /// 可以由会话台替它跑。
     Ours,
@@ -59,7 +59,7 @@ pub fn plan(install: &Install, latest: Option<&str>) -> Plan {
     {
         return manual(format!("新版跨大版本（{cur} → {new}），只提示"));
     }
-    // OpenCode 1.x 只提示（方案只让 2.x 同大版本自动升）。
+    // OpenCode 1.x 只提示（方案只让 2.x 同大版本一键升）。
     if install.vendor == Vendor::OpenCode && major(install.version.as_deref()) == Some(1) {
         return manual("OpenCode 1.x 只提示".to_owned());
     }
@@ -136,7 +136,7 @@ impl Plan {
     pub fn describe(&self) -> String {
         match (&self.command, &self.how) {
             (Some(c), How::SelfUpdates) => {
-                format!("{c}（它自带自动更新；新版出来 24 小时还没装上，会话台照常升）")
+                format!("{c}（它自带自动更新；也可以按 U 手动升）")
             }
             (Some(c), How::Ours) => c.clone(),
             (Some(c), How::Manual(why)) => format!("{why}：{c}"),

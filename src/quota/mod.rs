@@ -34,6 +34,7 @@ pub use balance::{
 pub use claude::{UsageFetch, UsageRequest, usage_command};
 pub use context::{ContextFiles, ContextUse};
 pub use keys::{Found, FoundKey, KeyOrigin, OriginAccount, Skipped, default_providers, find};
+pub use time::local_midnight;
 
 /// 读当前机器上某个账号的额度。
 pub fn quota(account: &Account) -> QuotaReading {
@@ -84,7 +85,8 @@ pub struct QuotaReader {
     dirs: VendorDirs,
     data_dir: PathBuf,
     now: SystemTime,
-    utc_offset_secs: i64,
+    /// 本地时区相对 UTC 的固定偏移；`None` 按本机时区规则（含夏令时）算。
+    utc_offset_secs: Option<i64>,
     rules: &'static Rules,
     fetch: Box<UsageFetch>,
 }
@@ -102,7 +104,8 @@ impl QuotaReader {
         );
         let data_dir = cache_dir(&Config::data_dir()?, &claude);
         Some(
-            Self::new(home, data_dir, SystemTime::now(), time::local_utc_offset())
+            Self::new(home, data_dir, SystemTime::now(), 0)
+                .with_local_zone()
                 .with_fetch(Box::new(claude::fetch_usage))
                 .with_dirs(dirs),
         )
@@ -116,7 +119,8 @@ impl QuotaReader {
         // 每个账号的额度缓存分开放，免得看到另一个账号的额度。缓存写进去时按私有权限建目录。
         let data_dir = cache_dir(&Config::data_dir()?, account);
         Some(
-            Self::new(home, data_dir, SystemTime::now(), time::local_utc_offset())
+            Self::new(home, data_dir, SystemTime::now(), 0)
+                .with_local_zone()
                 .with_fetch(Box::new(claude::fetch_usage))
                 .with_dirs(dirs),
         )
@@ -129,10 +133,16 @@ impl QuotaReader {
             home,
             data_dir,
             now,
-            utc_offset_secs,
+            utc_offset_secs: Some(utc_offset_secs),
             rules: Rules::builtin(),
             fetch: Box::new(|_| Err("没有接入用量接口".to_owned())),
         }
+    }
+
+    /// 「今天」按本机时区规则算（含夏令时），不用固定偏移。
+    fn with_local_zone(mut self) -> Self {
+        self.utc_offset_secs = None;
+        self
     }
 
     /// 指定三家的数据目录（测试里模拟改过的环境变量）。

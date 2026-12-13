@@ -5,6 +5,7 @@
 //! - [`view`]：把 [`App`] 画成一帧（顶栏、列表、预览、底栏、帮助页、设置页）。
 //!   公用的画法在 `view.rs`，按区域分在 `view/`：top_bar、list、board、preview、bottom_bar、overlays。
 //! - [`theme`]：全部颜色，跟随终端深浅色。
+//! - [`term_reply`]：终端回答晚到时不让它变成按键（启动问背景色超时后的兜底过滤）。
 //! - [`keys`]：快捷键表，帮助页和底栏都从这里取。
 //! - [`balance`]：`$` 额度面板，顶栏 pi / Hermes 的余额。
 //! - [`reader`]：整段对话的只读滚动视图（状态、按键、排版）。
@@ -21,6 +22,7 @@ pub mod newdir;
 pub mod reader;
 pub mod rows;
 mod runtime;
+pub mod term_reply;
 pub mod text;
 pub mod theme;
 pub mod view;

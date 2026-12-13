@@ -1,7 +1,7 @@
 //! 升级：按装法跑官方命令（不用 sudo）。跑之前看计划能不能由会话台跑（目录可写、npm 前缀对得上、不跨大版本，
 //! 见 `plan`）、那家自带更新器的锁、会话台自己的锁、这家此刻有没有在跑的（托管的对话和本机别处的进程），
 //! 再定下装哪一版（能指定版本的就装查到的那一版，不能的马上重查最新版）；超时结束整组进程，失败把命令输出原文交回；跑完重新在 PATH 上找一遍，确认排第一个的就是新版。
-//! 哪些家能一键升、能自动升也在这里定。
+//! 哪些家能一键升也在这里定。只在主人点「更新」、按 U、跑 `ai update` 时升，后台不自己升。
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -25,11 +25,9 @@ use super::running;
 
 /// 一次升级最多跑多久（npm、brew、安装脚本下载慢时也够）。
 pub const UPGRADE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-/// 自带自动更新的那几家：新版出来这么久本机还是旧版，就当它的自带更新没生效，会话台照常升。
-pub const SELF_UPDATE_GRACE: u64 = 24 * 60 * 60;
 /// 自带更新器的锁多久内算它正在更新（Claude Code 自己把 5 分钟前的锁当作残留，这里一样）。
 const LOCK_FRESH: Duration = Duration::from_secs(5 * 60);
-/// 升级记录：每家最后一次升级（自动或手动）的结果，`ai doctor` 和自动升级要看。
+/// 升级记录：每家最后一次升级的结果，`ai doctor` 要看。
 pub const RESULTS_FILE: &str = "cli-upgrades.json";
 /// 失败原文最多留多少字（npm 出错能打几千行，留最后这一段）。
 const OUTPUT_KEEP: usize = 4000;
@@ -37,33 +35,16 @@ const OUTPUT_KEEP: usize = 4000;
 const PIDS_SHOWN: usize = 3;
 
 impl Status {
-    /// 一键升级和自动升级用的那条命令：有新版、会话台能替它跑（[`How::Ours`]）；自带自动更新的那几家
-    /// （[`How::SelfUpdates`]）先交给它们自己，新版出来满 24 小时本机还是旧版才算。只给命令的（[`How::Manual`]）不算。
-    pub fn upgrade_now(&self, now: u64) -> Option<String> {
+    /// 一键升级（顶栏「更新」、`U`、`ai update --all`）用的那条命令：有新版、会话台能替它跑
+    /// （[`How::Ours`]，自带自动更新的 [`How::SelfUpdates`] 也算：主人点了才升）。只给命令的（[`How::Manual`]）不算。
+    pub fn upgrade_now(&self) -> Option<String> {
         let latest = self.newer()?;
         let p = plan(&self.install, Some(latest));
         match p.how {
-            How::Ours => p.command,
-            How::SelfUpdates if self.overdue(now) => p.command,
-            How::SelfUpdates | How::Manual(_) => None,
+            How::Ours | How::SelfUpdates => p.command,
+            How::Manual(_) => None,
         }
     }
-
-    /// 新版出来满 24 小时了（从第一次查到它算）。
-    pub fn overdue(&self, now: u64) -> bool {
-        self.seen_at
-            .is_some_and(|at| now.saturating_sub(at) >= SELF_UPDATE_GRACE)
-    }
-}
-
-/// 自动升级这一轮要不要升这家：能一键升（[`Status::upgrade_now`]），且这个新版还没自动升过
-/// （同一版只自动试一次：失败了留给主人按「更新」或看 `ai doctor`；成了却还查到旧版也不反复跑）。
-/// 有没有在跑的，轮到它升时 [`upgrade`] 再看。
-pub fn auto_due(status: &Status, now: u64, last: Option<&Outcome>) -> bool {
-    let Some(latest) = status.newer() else {
-        return false;
-    };
-    status.upgrade_now(now).is_some() && !last.is_some_and(|o| o.auto && o.target == latest)
 }
 
 /// 跑过的一次升级。
@@ -81,9 +62,6 @@ pub struct Outcome {
     pub message: String,
     /// 什么时候跑完的（Unix 秒）。
     pub at: u64,
-    /// 是自动升级跑的。
-    #[serde(default)]
-    pub auto: bool,
 }
 
 /// 没跑：被挡住了（只给命令的、对话在用、有人正在升）。`command` 是让主人自己跑的那条（有的话）。
@@ -124,20 +102,14 @@ pub struct Runner<'a> {
 /// 这家此刻有托管对话、或本机别处有它的进程在跑就不升（换了文件，在跑的后读到新版会出错；Homebrew 会删旧版），
 /// 查不了也不升。
 /// 跑了就把结果记进 [`RESULTS_FILE`]。
-pub fn upgrade(
-    install: &Install,
-    target: &str,
-    auto: bool,
-    r: &Runner,
-) -> Result<Outcome, Blocked> {
-    upgrade_from(install, target, auto, r, &Bases::official())
+pub fn upgrade(install: &Install, target: &str, r: &Runner) -> Result<Outcome, Blocked> {
+    upgrade_from(install, target, r, &Bases::official())
 }
 
 /// 同 [`upgrade`]，重查最新版问 `bases`（测试换成本地假服务器）。
 pub fn upgrade_from(
     install: &Install,
     target: &str,
-    auto: bool,
     r: &Runner,
     bases: &Bases,
 ) -> Result<Outcome, Blocked> {
@@ -198,9 +170,8 @@ pub fn upgrade_from(
         ok,
         message,
         at: super::now_secs(),
-        auto,
     };
-    // 记不下只是 doctor 看不到这一次、自动升级可能再试一次，不影响升级本身。
+    // 记不下只是 doctor 看不到这一次，不影响升级本身。
     let _ = record(r.data_dir, &outcome);
     Ok(outcome)
 }

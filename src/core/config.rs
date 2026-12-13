@@ -30,9 +30,6 @@ pub struct Config {
     pub auto_ascii_input: bool,
     /// 查会话台（每天最多一次，GitHub）和各家 CLI（每家 20 小时最多一次）有没有新版本，有就在顶栏提示（环境变量 `HUITAI_NO_UPDATE_CHECK=1` 也能关）。
     pub check_updates: bool,
-    /// 各家 CLI 自动升级：查到新版、那家没有托管对话在跑时，按本机装法跑官方升级命令（不跨大版本、不用 sudo；
-    /// 自带自动更新的几家等它自己装，新版出来 24 小时还没装上才升）。要「检查新版本」开着才有用。
-    pub auto_upgrade_clis: bool,
     /// 备份全部 Claude 对话（Claude Code 会删掉超过 `cleanupPeriodDays` 天没动的）；关着只备在会话台里置顶、改名、归档过的。
     pub backup_all_claude: bool,
     /// 在 `ai attach` 里（当前窗口或新标签页接着的对话）回到会话台的键，CLI 留在后台；可以关掉。
@@ -174,7 +171,6 @@ impl Default for Config {
             blink_waiting: true,
             auto_ascii_input: true,
             check_updates: true,
-            auto_upgrade_clis: true,
             backup_all_claude: false,
             back_key: BackKey::default(),
             accounts: Vec::new(),
@@ -367,7 +363,6 @@ mod tests {
             blink_waiting: false,
             auto_ascii_input: false,
             check_updates: false,
-            auto_upgrade_clis: false,
             backup_all_claude: true,
             back_key: BackKey::Off,
             accounts: vec![AccountSetting {
@@ -395,10 +390,6 @@ mod tests {
         assert_eq!(cfg.idle_reclaim(), Some(Duration::from_secs(30 * 60)));
         assert!(cfg.blink_waiting, "旧配置没有这一项时默认闪");
         assert!(cfg.check_updates, "旧配置没有这一项时默认查新版本");
-        assert!(
-            cfg.auto_upgrade_clis,
-            "旧配置没有这一项时默认自动升级各家 CLI"
-        );
         assert_eq!(
             cfg.back_key,
             BackKey::CtrlBackslash,

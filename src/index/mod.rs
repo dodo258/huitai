@@ -36,7 +36,7 @@ use crate::sources::{self, PreviewMessage, Progress, Source, Trash};
 pub use backup::{BackupReport, NEAR_DELETION, near_deletion, wants_backup};
 pub use notes::{Edit, Note, ProjectEdit, ProjectNote};
 pub use snippet::{Snippet, marks as term_marks, terms as search_terms};
-pub use watch::{Background, Update};
+pub use watch::{Background, Rescanner, Update};
 
 use store::{BodyWrite, Stamp, Tx};
 
@@ -350,6 +350,17 @@ impl Index {
     /// 改名、置顶、归档，立即写进 `annotations.json`。
     pub fn annotate(&self, vendor: Vendor, id: &SessionId, edit: Edit) -> io::Result<()> {
         lock(&self.inner.notes).edit(vendor, id.as_str(), edit)
+    }
+
+    /// 认领自动继续：见 [`Notes::claim_continue`](notes::Notes::claim_continue)。开关开着、这一次上限
+    /// （可继续时刻 `resume_at`，Unix 秒）还没续过才记下并返回 `true`；多开的会话台只有一个能认领到。
+    pub fn claim_continue(
+        &self,
+        vendor: Vendor,
+        id: &SessionId,
+        resume_at: i64,
+    ) -> io::Result<bool> {
+        lock(&self.inner.notes).claim_continue(vendor, id.as_str(), resume_at)
     }
 
     /// 列表里展开着的项目组（项目目录）。项目组默认收起。
@@ -760,6 +771,11 @@ impl Index {
     fn source(&self, session: &Session) -> io::Result<&dyn Source> {
         sources::source_of(&self.inner.sources, session)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "没有这个账号的来源"))
+    }
+
+    /// 读连接看到的库版本，见 `store::data_version`；读不了返回 `None`。
+    pub(crate) fn data_version(&self) -> Option<i64> {
+        store::data_version(&lock(&self.inner.reader)).ok()
     }
 
     pub(crate) fn sources(&self) -> &[Box<dyn Source>] {

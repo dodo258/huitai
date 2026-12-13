@@ -32,9 +32,6 @@ struct Entry {
     checked_at: u64,
     latest: Option<String>,
     etag: Option<String>,
-    /// 本机从什么时候起落后于最新版（Unix 秒，见 [`behind_since`]）：自带更新的几家落后满 24 小时，
-    /// 就当它的自带更新没生效。0 是旧缓存里没记，读到时从现在算起。
-    seen_at: u64,
 }
 
 /// 一家查完的结果。
@@ -43,9 +40,6 @@ pub struct Status {
     pub install: Install,
     /// 这种装法的最新版；没查到（没数据源、从没查成功过）是 `None`。
     pub latest: Option<String>,
-    /// 本机从什么时候起落后于最新版（Unix 秒）：从第一次查到比本机新的版本算，之后又出了更新的版本也不重算，
-    /// 本机追上过才从下一个新版重新算。
-    pub seen_at: Option<u64>,
 }
 
 impl Status {
@@ -87,32 +81,18 @@ pub fn check(
         jobs.into_iter()
             .map(|(install, feed, old, job)| {
                 let Some(job) = job else {
-                    let Some(mut e) = old else {
-                        return Status {
-                            install,
-                            latest: None,
-                            seen_at: None,
-                        };
-                    };
-                    if e.seen_at == 0 && e.latest.is_some() {
-                        e.seen_at = now;
-                        cache.insert(install.vendor.key().to_owned(), e.clone());
-                        changed = true;
-                    }
                     return Status {
                         install,
-                        seen_at: e.latest.is_some().then_some(e.seen_at),
-                        latest: e.latest,
+                        latest: old.and_then(|e| e.latest),
                     };
                 };
                 let mut entry = old.unwrap_or_default();
                 entry.feed = feed.map(|f| f.key()).unwrap_or_default();
-                entry.update(job.join().ok().flatten(), &install, now);
+                entry.update(job.join().ok().flatten(), now);
                 cache.insert(install.vendor.key().to_owned(), entry.clone());
                 changed = true;
                 Status {
                     install,
-                    seen_at: entry.latest.is_some().then_some(entry.seen_at),
                     latest: entry.latest,
                 }
             })
@@ -138,7 +118,7 @@ pub(super) fn recheck(
     let mut entry = cached(&cache, install, &feed).unwrap_or_default();
     let fresh = ask(&feed, bases, entry.etag.as_deref(), timeout)?;
     entry.feed = feed.key();
-    entry.update(Some(fresh), install, now);
+    entry.update(Some(fresh), now);
     let latest = entry.latest.clone();
     cache.insert(install.vendor.key().to_owned(), entry);
     save(data_dir, &cache);
@@ -147,26 +127,15 @@ pub(super) fn recheck(
 
 impl Entry {
     /// 记下这次问的结果：304（没变）或失败（`None`）沿用上次的。
-    fn update(&mut self, fresh: Option<Answer>, install: &Install, now: u64) {
+    fn update(&mut self, fresh: Option<Answer>, now: u64) {
         self.checked_at = now;
         if let Some((latest, etag)) = fresh {
             if latest.is_some() {
-                if latest != self.latest {
-                    self.seen_at = behind_since(
-                        self.latest.as_deref(),
-                        self.seen_at,
-                        install.version.as_deref(),
-                        now,
-                    );
-                }
                 self.latest = latest;
             }
             if etag.is_some() {
                 self.etag = etag;
             }
-        }
-        if self.seen_at == 0 && self.latest.is_some() {
-            self.seen_at = now;
         }
     }
 }
@@ -195,16 +164,6 @@ fn save(data_dir: &Path, cache: &Cache) {
     let _ = fs::remove_file(&tmp);
 }
 
-/// 查到的最新版换了一个时，本机「落后」从什么时候算：上次查到的那一版就已经比本机新（本机一直没跟上），
-/// 接着从那时算——不然新版每 20 小时出一个，计时每次清零，自带更新没生效的那家永远等不满 24 小时；
-/// 第一次查到、或本机已经追上了上一版（这是新的一次落后），从现在算。
-fn behind_since(old_latest: Option<&str>, old_since: u64, current: Option<&str>, now: u64) -> u64 {
-    match (old_latest, current) {
-        (Some(old), Some(cur)) if old_since > 0 && release::is_newer(old, cur) => old_since,
-        _ => now,
-    }
-}
-
 /// 问到的（查到的版本，新的 ETag）；304 时版本是 `None`。
 type Answer = (Option<String>, Option<String>);
 
@@ -223,35 +182,4 @@ fn ask(feed: &Feed, bases: &Bases, etag: Option<&str>, timeout: Duration) -> Opt
     }
     let latest = feed.parse(&r.body)?;
     Some((Some(latest), r.etag.filter(|_| feed.uses_etag())))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const NOW: u64 = 1_800_000_000;
-    const H: u64 = 60 * 60;
-
-    /// 审查退回第 1 轮：新版每 20 小时出一个、本机一直是旧版时，落后的起点不跟着新版重算，满 24 小时就算到期。
-    #[test]
-    fn falling_behind_keeps_counting_across_new_releases() {
-        // 第一次查到新版：从现在算。
-        assert_eq!(behind_since(None, 0, Some("2.1.300"), NOW), NOW);
-        // 20 小时后又出一版，本机还是 2.1.300：接着从第一次算。
-        let t1 = behind_since(Some("2.1.301"), NOW, Some("2.1.300"), NOW + 20 * H);
-        assert_eq!(t1, NOW);
-        let t2 = behind_since(Some("2.1.302"), t1, Some("2.1.300"), NOW + 40 * H);
-        assert_eq!(t2, NOW, "40 小时后已落后满 24 小时，不该又从头算");
-        // 本机追上了上一版（2.1.302），再出新版：这是新的一次落后，从现在算。
-        assert_eq!(
-            behind_since(Some("2.1.302"), NOW, Some("2.1.302"), NOW + 60 * H),
-            NOW + 60 * H
-        );
-        // 本机版本问不出、旧缓存没记起点：从现在算。
-        assert_eq!(behind_since(Some("2.1.301"), NOW, None, NOW + H), NOW + H);
-        assert_eq!(
-            behind_since(Some("2.1.301"), 0, Some("2.1.300"), NOW + H),
-            NOW + H
-        );
-    }
 }

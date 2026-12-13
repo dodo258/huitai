@@ -10,6 +10,7 @@
 //!
 //!
 //! `Attach` 应答成功后这条连接变成转发通道：守护进程发 `O`（输出字节）和最后一个 `X`（结束原因），
+//! 守护进程紧接着应答先发一个 `C`（这个客户端的编号）。
 //! 客户端发 `I`（输入字节）、`W`（窗口大小）和 `F`（标签页焦点：1 字节，1 在前台、0 切走，
 //! 来自真终端的焦点上报 `ESC [ I` / `ESC [ O`）；`Events`、`Board` 应答成功后守护进程持续发 `E`。
 //! `Board` 是会话台的订阅：除了状态事件，还会收到要它代为弹出的提醒（`HostEvent::Alert`）；
@@ -40,6 +41,9 @@ pub const KIND_OUTPUT: u8 = b'O';
 pub const KIND_RESIZE: u8 = b'W';
 pub const KIND_FOCUS: u8 = b'F';
 pub const KIND_END: u8 = b'X';
+/// 接上后守护进程告诉客户端它这次的编号（8 字节大端），客户端脱离时带上（`Request::Detach::client`）。
+/// 旧客户端不认识这种帧，跳过。
+pub const KIND_CLIENT: u8 = b'C';
 
 /// 登记一条要托管的对话。进程在第一次 attach 时才启动，环境取自那次 attach 的终端。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +131,10 @@ pub enum Request {
     /// 让正接着这条对话的标签页退出（对话不停）。
     Detach {
         id: SessionId,
+        /// 只脱开这个编号的客户端（attach 客户端脱离自己时带上，见 [`KIND_CLIENT`]）；它已经被别处接走时什么都不做。
+        /// 不带（会话台、旧客户端）就脱开此刻接着的那个。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client: Option<u64>,
     },
     /// 结束这条对话的进程。
     Kill {
@@ -449,6 +457,21 @@ mod tests {
             Request::List
         );
         assert_eq!(read_frame(&mut r).unwrap(), None);
+    }
+
+    /// Detach 新加的客户端编号：旧客户端不带也能读，不带时写出去和旧版一样（旧守护进程照认）。
+    #[test]
+    fn detach_client_number_is_optional() {
+        let old: Request = serde_json::from_str(r#"{"detach":{"id":"a"}}"#).unwrap();
+        let none = Request::Detach {
+            id: SessionId::from("a"),
+            client: None,
+        };
+        assert_eq!(old, none);
+        assert_eq!(
+            serde_json::to_string(&none).unwrap(),
+            r#"{"detach":{"id":"a"}}"#
+        );
     }
 
     #[test]

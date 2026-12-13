@@ -16,8 +16,9 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{
-    self, DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture, Event,
-    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableFocusChange, EnableMouseCapture, Event, KeyboardEnhancementFlags,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
@@ -47,6 +48,7 @@ use super::claims::{
     Bound, Claims, ClaimsStamp, Hosted, NewSession, TEMP_PREFIX, hosted_alias, is_new_since,
     load_claims, native_hosted, native_owners, save_claims, temp_started, time_pairs,
 };
+use super::term_reply::{self, ReplyFilter};
 use super::text::{project_label, resume_line, tilde, truncate};
 use super::theme::Theme;
 use super::view;
@@ -139,8 +141,6 @@ enum Msg {
     CliProgress(usize, usize),
     /// 一键升级全部跑完。
     CliDone(Vec<CliResult>),
-    /// 自动升级跑完的几家。
-    CliAuto(Vec<CliResult>),
     /// 本机进程参数里带着的会话 id（见 [`procs_worker`]）。
     Procs(HashSet<SessionId>),
 }
@@ -150,6 +150,12 @@ pub type UpdateCheck = Box<dyn FnOnce() -> Option<String> + Send>;
 
 /// `ai`：打开会话台，直到按 q。设置里开着「检查新版本」时在后台调一次 `update_check`。
 pub fn run(update_check: UpdateCheck) -> io::Result<()> {
+    // 读任何输入之前（问背景色就要读终端）先开括号粘贴：没开之前粘贴的字不带括号，会被一个个当成快捷键
+    // （审计第 8 条：粘贴 `quit` 会话台自己退了）。进屏时会再开一次，退出时关掉。
+    let _paste = PasteMode::on();
+    // 先问背景色：等回答这段时间读走的、用户已经敲的键带回来，排在第一批事件前面（审计第 9 条）。
+    let (theme, pending, typed) = Theme::detect();
+    let replies = ReplyFilter::new(pending, Instant::now());
     let home = std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
         .map(PathBuf::from)
@@ -157,14 +163,14 @@ pub fn run(update_check: UpdateCheck) -> io::Result<()> {
     let data_dir = Config::data_dir()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "取不到数据目录"))?;
     let launch_dir = std::env::current_dir().unwrap_or_else(|_| home.clone());
-    let (config, config_problem) = match Config::default_path().map(|p| Config::load(&p)) {
+    let (config, config_unreadable) = match Config::default_path().map(|p| Config::load(&p)) {
         Some(Ok(c)) => (c, None),
-        Some(Err(e)) => (
-            Config::default(),
-            Some(format!("设置没读到，先用默认值：{e}")),
-        ),
+        Some(Err(e)) => (Config::default(), Some(e.to_string())),
         None => (Config::default(), None),
     };
+    let config_problem = config_unreadable
+        .as_ref()
+        .map(|e| format!("设置没读到，先用默认值（改了也不存）：{e}"));
     let index = Index::open_default()?;
     let accounts = sources::local_accounts(&home);
     let mut app = App::new(home.clone(), launch_dir, config);
@@ -188,7 +194,6 @@ pub fn run(update_check: UpdateCheck) -> io::Result<()> {
         .or(list_problem)
         .or_else(|| index.problems().first().cloned());
 
-    let theme = Theme::detect();
     let ctx = Ctx::new(home, data_dir, index.clone())?.with_accounts(accounts);
     match load_claims(&ctx.data_dir, SystemTime::now()) {
         Ok(bound) => *lock(&ctx.claims) = Claims::restore(bound),
@@ -199,7 +204,13 @@ pub fn run(update_check: UpdateCheck) -> io::Result<()> {
         .and_then(|t| notify::osc_kind(&t));
     let board = board_info(alert_kind.is_some());
     let (tx, rx) = mpsc::channel();
-    let (_background, updates) = index.start();
+    let (background, updates) = index.start();
+    // 启动时清一次回收站里过期的（只有会话台清，`ai list`/`ai search` 不清）；在后台做，不挡界面。
+    thread::spawn(|| {
+        if let Some(trash) = Trash::default_location() {
+            trash.purge_expired_once();
+        }
+    });
     forward(updates, tx.clone(), Msg::Index);
     let previews = preview_worker(ctx.clone(), tx.clone());
     let moments = moment_worker(ctx.clone(), tx.clone());
@@ -232,7 +243,7 @@ pub fn run(update_check: UpdateCheck) -> io::Result<()> {
         .config
         .check_updates
         .then(|| cli_versions_worker(ctx.home.clone(), ctx.data_dir.clone(), tx.clone()));
-    let jobs = job_worker(ctx.clone(), index.clone(), tx);
+    let jobs = job_worker(ctx.clone(), index.clone(), background.rescanner(), tx);
     let _ = quotas.send(app.quota_account());
 
     let mut ime = Switcher::new(Tis, app.config.auto_ascii_input);
@@ -250,6 +261,8 @@ pub fn run(update_check: UpdateCheck) -> io::Result<()> {
         index,
         ctx,
         theme,
+        replies,
+        typed: term_reply::typed_keys(&typed),
         notifier: Notifier::new(),
         alert_kind,
         away,
@@ -273,6 +286,7 @@ pub fn run(update_check: UpdateCheck) -> io::Result<()> {
         stopped: Vec::new(),
         hosted: Vec::new(),
         claims_stamp: ClaimsStamp::default(),
+        config_unreadable,
     };
     let result = lp.run(&mut tui);
     // 正常退出和出错退出都切回原来的输入源。
@@ -757,6 +771,29 @@ impl Drop for Tui {
     }
 }
 
+/// 会话台从起来到退出一直开着括号粘贴（[`run`] 一开头就开，丢掉时关；中途出错退出也关）。stdout 不是终端时什么都不做。
+struct PasteMode {
+    on: bool,
+}
+
+impl PasteMode {
+    fn on() -> Self {
+        // SAFETY: isatty 只读取 fd 状态。
+        let tty = unsafe { libc::isatty(libc::STDOUT_FILENO) } == 1;
+        Self {
+            on: tty && execute!(io::stdout(), EnableBracketedPaste).is_ok(),
+        }
+    }
+}
+
+impl Drop for PasteMode {
+    fn drop(&mut self) {
+        if self.on {
+            let _ = execute!(io::stdout(), DisableBracketedPaste);
+        }
+    }
+}
+
 /// 终端认不认 kitty 键盘增强（第一次进屏时问一次）。认的话开 DISAMBIGUATE，⌥⏎ 这类组合键分得清。
 static KEYBOARD_ENHANCED: OnceLock<bool> = OnceLock::new();
 
@@ -776,6 +813,7 @@ fn enter_screen() -> io::Result<()> {
         EnterAlternateScreen,
         EnableMouseCapture,
         EnableFocusChange,
+        EnableBracketedPaste,
         ratatui::crossterm::cursor::Hide
     )
 }
@@ -787,12 +825,31 @@ fn leave_screen() {
     }
     let _ = execute!(
         io::stdout(),
+        DisableBracketedPaste,
         DisableFocusChange,
         DisableMouseCapture,
         LeaveAlternateScreen,
         ratatui::crossterm::cursor::Show
     );
     let _ = disable_raw_mode();
+}
+
+/// 这一轮交给 App 的事件：启动时等终端回答期间敲的键（`typed`）排在前面，这一轮新读到的接在后面，
+/// 一个都不丢（审计第 9 条：首轮读到新事件时盖掉了先敲的 `/`，后面的字成了列表快捷键）。
+fn queue(mut typed: Vec<Event>, fresh: Vec<Event>) -> Vec<Event> {
+    typed.extend(fresh);
+    typed
+}
+
+/// 存设置。起来时设置没读到（`unreadable` 是原因）就不存：界面里的是默认值，存了会把原来的 `config.json`
+/// 和 `accounts.json` 里的账号一起盖掉。存不上、不存都交回给底栏的一句话。
+fn save_config(cfg: &Config, path: &Path, unreadable: Option<&str>) -> Result<(), String> {
+    if let Some(why) = unreadable {
+        return Err(format!(
+            "设置文件读不了（{why}），这次没存设置：先修好或删掉它，再重开会话台"
+        ));
+    }
+    cfg.save(path).map_err(|e| format!("设置没存上：{e}"))
 }
 
 // ---- 事件循环 ----
@@ -804,6 +861,10 @@ struct Loop {
     index: Index,
     ctx: Ctx,
     theme: Theme,
+    /// 启动时等终端回答背景色超时了：晚到的回答在交给 App 之前吞掉（[`ReplyFilter`]）。
+    replies: ReplyFilter,
+    /// 启动时等终端回答期间用户已经敲的键：排在第一批事件前面交给 App。
+    typed: Vec<Event>,
     /// 只用来算状态灯；提醒由守护进程算（只算一份），要弹时发 `HostEvent::Alert` 过来。
     notifier: Notifier,
     /// 会话台所在终端认的通知序列；`None` 时守护进程不会把提醒交给会话台。
@@ -845,6 +906,8 @@ struct Loop {
     hosted: Vec<HostedInfo>,
     /// 认领记录文件上次看到的样子：别的会话台改了就读回来接上（[`Claims::adopt`]）。
     claims_stamp: ClaimsStamp,
+    /// 起来时设置没读到的原因：界面用的是默认值，不能拿它去存（[`save_config`]）。
+    config_unreadable: Option<String>,
 }
 
 impl Loop {
@@ -871,29 +934,38 @@ impl Loop {
                 last_draw = Instant::now();
                 dirty = false;
             }
+            let mut fresh = Vec::new();
             if event::poll(TICK)? {
+                fresh = self.replies.feed(event::read()?, Instant::now());
+            }
+            fresh.extend(self.replies.flush(Instant::now()));
+            let events = queue(std::mem::take(&mut self.typed), fresh);
+            if !events.is_empty() {
                 let quota_was = self.quota_key();
-                let effects = match event::read()? {
-                    Event::Key(k) => self.app.key(k),
-                    Event::Mouse(m) => self.app.mouse(m, Instant::now()),
-                    Event::FocusGained => {
-                        self.app.board_front = true;
-                        let r = self.ime.focus_gained();
-                        self.ime_result(r);
-                        Vec::new()
+                for ev in events {
+                    let effects = match ev {
+                        Event::Key(k) => self.app.key(k),
+                        Event::Mouse(m) => self.app.mouse(m, Instant::now()),
+                        Event::Paste(text) => self.app.paste(&text),
+                        Event::FocusGained => {
+                            self.app.board_front = true;
+                            let r = self.ime.focus_gained();
+                            self.ime_result(r);
+                            Vec::new()
+                        }
+                        Event::FocusLost => {
+                            self.app.board_front = false;
+                            let r = self.ime.focus_lost();
+                            self.ime_result(r);
+                            Vec::new()
+                        }
+                        _ => Vec::new(),
+                    };
+                    for e in effects {
+                        self.apply(e, tui)?;
                     }
-                    Event::FocusLost => {
-                        self.app.board_front = false;
-                        let r = self.ime.focus_lost();
-                        self.ime_result(r);
-                        Vec::new()
-                    }
-                    _ => Vec::new(),
-                };
-                dirty = true;
-                for e in effects {
-                    self.apply(e, tui)?;
                 }
+                dirty = true;
                 let r = self.ime.set_enabled(self.app.config.auto_ascii_input);
                 self.ime_result(r);
                 // 换了家、或选中了另一个账号的对话：顶栏额度换成那个账号的。
@@ -1129,6 +1201,13 @@ impl Loop {
             }));
         }
         let changed = claims.settle(SystemTime::now(), &pairs);
+        // 新认领到的：标签页记录跟着换成真实 id（审计第 14 条），R 恢复时按真实 id 接回去。
+        for temp in &changed {
+            if let (Some(b), Some(n)) = (claims.bound().get(temp), known.get(temp)) {
+                let job = Job::Rekey(temp.clone(), b.real.clone(), n.cwd.clone());
+                let _ = self.jobs.send(job);
+            }
+        }
         let mut aliases = HashMap::new();
         let mut aliased = HashSet::new();
         let mut note = |id: &SessionId, h: Hosted| match h {
@@ -1327,9 +1406,9 @@ impl Loop {
             }
             Effect::SaveConfig(cfg) => {
                 if let Some(p) = Config::default_path()
-                    && let Err(e) = cfg.save(&p)
+                    && let Err(why) = save_config(&cfg, &p, self.config_unreadable.as_deref())
                 {
-                    self.app.status = Some(format!("设置没存上：{e}"));
+                    self.app.status = Some(why);
                 }
                 // 可能刚开了「备份全部 Claude 对话」。
                 let _ = self.backups.send(());
@@ -1349,15 +1428,22 @@ impl Loop {
                 return Ok(());
             }
             Effect::New { vendor, cwd } => self.leave_for(Job::New(vendor, cwd)),
-            Effect::RestoreTabs => self.leave_for(Job::RestoreTabs),
-            Effect::ResumeInterrupted(_) if !self.ctx.terminal.has_tabs() => {
-                self.app.status = Some(format!(
-                    "{} 开不了新标签页：请逐条选中按 ⏎ 接着做",
-                    self.ctx.terminal
-                ));
-                return Ok(());
+            Effect::RestoreTabs => match restore_job(&self.ctx.terminal, None) {
+                Ok(job) => self.leave_for(job),
+                Err(note) => {
+                    self.app.status = Some(note);
+                    return Ok(());
+                }
+            },
+            Effect::ResumeInterrupted(entries) => {
+                match restore_job(&self.ctx.terminal, Some(entries)) {
+                    Ok(job) => self.leave_for(job),
+                    Err(note) => {
+                        self.app.status = Some(note);
+                        return Ok(());
+                    }
+                }
             }
-            Effect::ResumeInterrupted(entries) => self.leave_for(Job::ResumeInterrupted(entries)),
             Effect::Dismiss(id) => Job::Dismiss(id),
             Effect::SetAutostart(on) => {
                 self.set_autostart(on);
@@ -1444,12 +1530,11 @@ impl Loop {
             && hosted_list(&self.ctx)
                 .iter()
                 .any(|h| h.id == id && h.pid.is_some());
-        let _ = self.seen.send(id);
-        match result {
-            Ok(_) if running => "已回到会话台，对话在后台继续".to_owned(),
-            Ok(_) => "已回到会话台".to_owned(),
-            Err(e) => format!("对话结束：{e}"),
+        let (seen, note) = back_note(id, running, result);
+        if let Some(id) = seen {
+            let _ = self.seen.send(id);
         }
+        note
     }
 
     fn receive(&mut self, msg: Msg) {
@@ -1528,7 +1613,6 @@ impl Loop {
             Msg::CliUpdates(r) => self.app.set_cli_report(r),
             Msg::CliProgress(done, total) => self.app.cli_progress(done, total),
             Msg::CliDone(results) => self.app.cli_upgrade_done(results),
-            Msg::CliAuto(results) => self.app.cli_auto_done(results),
         }
         self.refresh_aliases();
     }
@@ -1657,12 +1741,45 @@ impl Loop {
             Activity::Exited => {
                 self.app.attached.remove(&id);
                 self.app.ended(id.clone(), SystemTime::now());
+                // CLI 退了，标签页里的 attach 也结束了：记录删掉，R 不再去开接不上的（认领到它的那条也删）。
+                let mut records = vec![id.clone()];
+                if let Some(b) = lock(&self.ctx.claims).bound().get(&id) {
+                    records.push(b.real.clone());
+                }
+                let _ = self.jobs.send(Job::Exited(id.clone(), records));
             }
             _ => {}
         }
         self.notifier.notify(id.clone(), activity, now);
         self.app.set_state(id.clone(), self.notifier.state(&id));
     }
+}
+
+/// 当前窗口接的对话交回会话台：（要告诉守护进程看过了的 id，底栏那句话）。CLI 已经退了就不报看过：
+/// 守护进程那边它已经没了，报过去状态跟踪会把它重新建成在跑（审计第 15 条）。
+fn back_note(
+    id: SessionId,
+    running: bool,
+    result: io::Result<Opened>,
+) -> (Option<SessionId>, String) {
+    let note = match result {
+        Ok(_) if running => "已回到会话台，对话在后台继续".to_owned(),
+        Ok(_) => "已回到会话台".to_owned(),
+        Err(e) => format!("对话结束：{e}"),
+    };
+    (running.then_some(id), note)
+}
+
+/// R：恢复上次的标签页（`interrupted` 为 `None`）或接着做被中断的对话。开不了新标签页的终端（tmux 等）不派活：
+/// 动作线程会在当前窗口跑 attach，和会话台抢同一个终端（审计第 13 条）。
+fn restore_job(terminal: &Term, interrupted: Option<Vec<Entry>>) -> Result<Job, String> {
+    if !terminal.has_tabs() {
+        return Err(format!("{terminal} 开不了新标签页：请逐条选中按 ⏎ 接着做"));
+    }
+    Ok(match interrupted {
+        Some(entries) => Job::ResumeInterrupted(entries),
+        None => Job::RestoreTabs,
+    })
 }
 
 /// 托管事件 → 通知模块的 `Activity`（会话台的状态灯和守护进程的提醒判断共用）；
@@ -1749,6 +1866,48 @@ mod tests {
             args: Vec::new(),
             cwd: PathBuf::from("/p/shop"),
         }
+    }
+
+    /// 审计第 4 条：config.json 坏了，界面用的是默认值；这时去存设置，config.json 和有账号的 accounts.json
+    /// 都原样不动，交回的话说清原因和怎么办。设置读得到时照常存。
+    #[test]
+    fn unreadable_config_is_not_overwritten_by_defaults() {
+        let dir = TestDir::new("save-config");
+        let path = dir.join("config.json");
+        let accounts = dir.join("accounts.json");
+        std::fs::write(&path, r#"{"trash_days": 7,"#).unwrap();
+        std::fs::write(
+            &accounts,
+            r#"{"version":1,"accounts":[{"vendor":"codex","name":"工作号","dir":"~/.codex-work"}]}"#,
+        )
+        .unwrap();
+        let before = (
+            std::fs::read(&path).unwrap(),
+            std::fs::read(&accounts).unwrap(),
+        );
+        let why = Config::load(&path).unwrap_err().to_string();
+        let msg = save_config(&Config::default(), &path, Some(&why)).unwrap_err();
+        assert!(
+            msg.contains("这次没存设置")
+                && msg.contains("config.json")
+                && msg.contains("先修好或删掉"),
+            "{msg}"
+        );
+        assert_eq!(
+            (
+                std::fs::read(&path).unwrap(),
+                std::fs::read(&accounts).unwrap()
+            ),
+            before
+        );
+
+        std::fs::remove_file(&path).unwrap();
+        let mut cfg = Config::load(&path).unwrap();
+        assert_eq!(cfg.accounts.len(), 1);
+        cfg.trash_days = 9;
+        save_config(&cfg, &path, None).unwrap();
+        let back = Config::load(&path).unwrap();
+        assert_eq!((back.trash_days, back.accounts.len()), (9, 1));
     }
 
     #[test]
@@ -2896,17 +3055,231 @@ mod tests {
     }
 
     fn worker_in(dir: &Path, fail_open: bool) -> Worker {
+        worker_with(dir, Box::new(FakeOpener { fail: fail_open }))
+    }
+
+    fn worker_with(dir: &Path, opener: Box<dyn Opener>) -> Worker {
         let daemon = host::Daemon::bind(dir).unwrap();
         thread::spawn(move || daemon.run());
         let index = Index::open(&dir.join("index"), Vec::new()).unwrap();
         let ctx = Ctx::new(dir.join("home"), dir.to_path_buf(), index.clone()).unwrap();
         let (tx, _rx) = mpsc::channel();
+        // 测试里不看后台重扫：线程停了，叫它重扫什么都不做。
+        let rescanner = index.start().0.rescanner();
         Worker {
             ctx,
             index,
-            opener: Box::new(FakeOpener { fail: fail_open }),
+            rescanner,
+            opener,
             tx,
         }
+    }
+
+    /// 记下开过哪些命令（参数），聚焦一律说标签页不在了。
+    struct RecordingOpener(Arc<Mutex<Vec<Vec<String>>>>);
+
+    impl Opener for RecordingOpener {
+        fn open(&self, cmd: &Command, _title: &str) -> io::Result<opener::Opened> {
+            lock(&self.0).push(cmd.args.clone());
+            Ok(opener::Opened::Tab(opener::TabHandle::Ghostty {
+                terminal_id: "t1".to_owned(),
+            }))
+        }
+
+        fn focus(&self, _handle: &opener::TabHandle) -> io::Result<bool> {
+            Ok(false)
+        }
+    }
+
+    fn spawn(dir: &Path, id: &str, command: &str) {
+        let spec = SpawnSpec {
+            id: SessionId::from(id),
+            vendor: Vendor::Pi,
+            project: "demo".to_owned(),
+            cwd: dir.to_path_buf(),
+            command: command.to_owned(),
+        };
+        assert_eq!(
+            host::client::request(dir, &Request::Spawn(spec)).unwrap(),
+            Response::Ok
+        );
+    }
+
+    fn record_tab(dir: &Path, id: &str) {
+        let mut tabs = Tabs::load(&dir.join("tabs.json")).unwrap();
+        let cmd = opener::attach_command(Path::new("ai"), &SessionId::from(id), dir);
+        tabs.open_or_focus(&FakeOpener { fail: false }, &SessionId::from(id), &cmd, "t")
+            .unwrap();
+    }
+
+    fn tab_ids(dir: &Path) -> Vec<String> {
+        Tabs::load(&dir.join("tabs.json"))
+            .unwrap()
+            .records()
+            .keys()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    /// 审计第 14 条：新建的对话认领到真实 id，标签页记录跟着换成真实 id 和 `ai attach <真实 id>`。
+    #[test]
+    fn claimed_tab_record_moves_to_the_real_id() {
+        let dir = TestDir::short("rekey");
+        let mut w = worker_in(&dir, false);
+        let temp = "new-codex-1795000000000";
+        record_tab(&dir, temp);
+        let msg = w.run(Job::Rekey(
+            SessionId::from(temp),
+            SessionId::from("019a-real"),
+            dir.to_path_buf(),
+        ));
+        assert!(msg.is_none(), "改记录不出声");
+        let tabs = Tabs::load(&dir.join("tabs.json")).unwrap();
+        let rec = &tabs.records()[&SessionId::from("019a-real")];
+        assert_eq!(rec.args, ["attach", "019a-real"]);
+        assert_eq!(tab_ids(&dir), ["019a-real"]);
+    }
+
+    /// 审计第 14 条：R 恢复时守护进程没有、列表里也没有的 id（新建时的临时 id，CLI 已经退了）不去打开，记录删掉；
+    /// 托管着的照常接回去。
+    #[test]
+    fn restore_skips_ids_the_daemon_and_list_do_not_have() {
+        let dir = TestDir::short("restore");
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let w = worker_with(&dir, Box::new(RecordingOpener(Arc::clone(&opened))));
+        spawn(&dir, "p2", "true");
+        record_tab(&dir, "new-codex-1795000000000");
+        record_tab(&dir, "p2");
+        let msg = w.restore_tabs().unwrap();
+        assert_eq!(msg, "已恢复 1 个标签页");
+        assert_eq!(
+            *lock(&opened),
+            vec![vec!["attach".to_owned(), "p2".to_owned()]]
+        );
+        assert_eq!(tab_ids(&dir), ["p2"]);
+    }
+
+    /// CLI 退了：它的标签页记录删掉；排到删的时候又托管上了（自动继续重开）的不删。
+    #[test]
+    fn exited_cli_forgets_its_tab_unless_hosted_again() {
+        let dir = TestDir::short("exited");
+        let w = worker_in(&dir, false);
+        record_tab(&dir, "p1");
+        record_tab(&dir, "p2");
+        spawn(&dir, "p2", "true");
+        w.forget_exited(&SessionId::from("p1"), &[SessionId::from("p1")])
+            .unwrap();
+        w.forget_exited(&SessionId::from("p2"), &[SessionId::from("p2")])
+            .unwrap();
+        assert_eq!(tab_ids(&dir), ["p2"]);
+    }
+
+    /// 审计第 2 条（动作线程那半）：排队到删的时候对话托管着（又打开了）就不删。
+    #[test]
+    fn trash_refuses_a_hosted_conversation() {
+        let (dir, w) = test_worker("trash", false);
+        spawn(&dir, "p1", "true");
+        let err = w.trash(&pi_entry("p1", &dir)).unwrap_err().to_string();
+        assert!(err.contains("还在跑"), "{err}");
+    }
+
+    /// 审计第 2 条（再修）：新建的 Kimi 对话还托管在临时 id 下、没认领到真实 id（界面上显示已停），
+    /// CLI 进程在跑、正用着它的会话目录：动作线程也不删。
+    #[test]
+    fn trash_refuses_a_new_conversation_still_hosted_under_its_temp_id() {
+        let (dir, w) = test_worker("trash-temp", false);
+        let now = SystemTime::now();
+        let ms = |t: SystemTime| {
+            t.duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_millis()
+        };
+        let temp = SessionId::from(format!("{TEMP_PREFIX}kimi-{}", ms(now)));
+        let spec = SpawnSpec {
+            id: temp.clone(),
+            vendor: Vendor::Kimi,
+            project: "demo".to_owned(),
+            cwd: dir.to_path_buf(),
+            command: "sleep 30".to_owned(),
+        };
+        assert_eq!(
+            host::client::request(&dir, &Request::Spawn(spec)).unwrap(),
+            Response::Ok
+        );
+        let env = [
+            ("SHELL", "/bin/sh"),
+            ("PATH", "/usr/bin:/bin"),
+            ("HOME", dir.to_str().unwrap()),
+        ]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .to_vec();
+        let _att = host::client::attach(&dir, &temp, env, 80, 24).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !hosted_list(&w.ctx)
+            .iter()
+            .any(|h| h.id == temp && h.pid.is_some())
+        {
+            assert!(Instant::now() < deadline, "假 CLI 没起来");
+            thread::sleep(Duration::from_millis(20));
+        }
+        // 它刚写出来的会话目录（新建之后才生成）。
+        let session_dir = dir.join("sessions/wd_demo/session_k1");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let created = ms(now) + 1_000;
+        std::fs::write(
+            session_dir.join("state.json"),
+            format!(r#"{{"createdAt": {created}}}"#),
+        )
+        .unwrap();
+        let mut e = pi_entry("session_k1", &dir);
+        e.session.vendor = Vendor::Kimi;
+        e.session.path = session_dir.join("state.json");
+
+        let result = w.trash(&e);
+        let _ = host::client::request(&dir, &Request::Kill { id: temp });
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("还在跑"), "{err}");
+        assert!(session_dir.is_dir(), "会话目录不能被移走");
+    }
+
+    /// 审计第 9 条（再修）：启动时等背景色回答期间敲的 `/` 和首屏后马上敲的 `q` 一起到第一轮：`/` 不能被盖掉，
+    /// `q` 进搜索框，会话台不退出。
+    #[test]
+    fn keys_typed_before_the_first_frame_come_first() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut app = App::new(PathBuf::from("/h"), PathBuf::from("/h"), Config::default());
+        let q = Event::Key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+        for ev in queue(term_reply::typed_keys(b"/"), vec![q]) {
+            if let Event::Key(k) = ev {
+                app.key(k);
+            }
+        }
+        assert!(!app.quit, "q 该进搜索框");
+        assert_eq!(app.search.as_ref().map(|s| s.query.as_str()), Some("q"));
+    }
+
+    /// 审计第 13 条：tmux 这类开不了新标签页的终端，R 不派活（动作线程会在当前窗口跑 attach，和会话台抢终端）。
+    #[test]
+    fn restore_without_tabs_dispatches_nothing() {
+        let note = restore_job(&Term::Other(None), None).err().unwrap();
+        assert!(note.contains("逐条选中按 ⏎"), "{note}");
+        assert!(restore_job(&Term::Other(Some("tmux".to_owned())), Some(Vec::new())).is_err());
+        assert!(matches!(
+            restore_job(&Term::Ghostty, None),
+            Ok(Job::RestoreTabs)
+        ));
+    }
+
+    /// 审计第 15 条：当前窗口接的对话退出后回到会话台，不报「看过」（报了状态跟踪会把它重新建成在跑）。
+    #[test]
+    fn back_here_after_exit_sends_no_seen() {
+        let id = SessionId::from("p1");
+        let (seen, note) = back_note(id.clone(), false, Ok(Opened::Inline));
+        assert_eq!(seen, None);
+        assert_eq!(note, "已回到会话台");
+        let (seen, note) = back_note(id.clone(), true, Ok(Opened::Inline));
+        assert_eq!(seen, Some(id));
+        assert_eq!(note, "已回到会话台，对话在后台继续");
     }
 
     fn pi_entry(id: &str, cwd: &Path) -> Entry {
@@ -3011,24 +3384,52 @@ mod tests {
             Response::Ok
         );
         let e = pi_entry("p1", &dir);
-        let msg = w
-            .auto_continue(&e, &SessionId::from("p1"), 1_795_410_060)
+        let id = SessionId::from("p1");
+        w.index
+            .annotate(Vendor::Pi, &id, crate::index::Edit::AutoContinue(true))
             .unwrap();
+        let msg = w.auto_continue(&e, &id, 1_795_410_060).unwrap();
         assert!(msg.contains("已自动继续"), "{msg}");
         // 守护进程里还是一条 p1：换成了带「继续」的新登记，没有两个。
-        assert_eq!(hosted_ids(&w), vec![SessionId::from("p1")]);
+        assert_eq!(hosted_ids(&w), vec![id.clone()]);
         let notes = std::fs::read_to_string(dir.join("index/annotations.json")).unwrap();
         assert!(notes.contains(r#""continued": 1795410060"#), "{notes}");
 
-        // 不托管的（闲置收回过）直接开；标签页没开成：报错、撤掉登记、不记「继续过」，下次还能再试。
+        // 不托管的（闲置收回过）直接开；标签页没开成：报错、撤掉登记。认领时已记下「继续过」，这次上限不再试。
         let (dir, w) = test_worker("auto-fail", true);
-        assert!(
-            w.auto_continue(&pi_entry("p1", &dir), &SessionId::from("p1"), 1)
-                .is_err()
-        );
+        w.index
+            .annotate(Vendor::Pi, &id, crate::index::Edit::AutoContinue(true))
+            .unwrap();
+        assert!(w.auto_continue(&pi_entry("p1", &dir), &id, 1).is_err());
         assert_eq!(hosted_ids(&w), Vec::<SessionId>::new());
-        let notes = std::fs::read_to_string(dir.join("index/annotations.json")).unwrap_or_default();
-        assert!(!notes.contains("continued"), "{notes}");
+    }
+
+    /// 审计第 5 条：开关关了（可能是另一个会话台里关的）、或这次上限已经被认领过（另一个会话台接着做了），
+    /// 都不去结束在跑的进程、不重开。
+    #[test]
+    fn auto_continue_needs_the_claim() {
+        let (dir, w) = test_worker("auto-claim", false);
+        let id = SessionId::from("p1");
+        spawn(&dir, "p1", "旧的进程");
+        let e = pi_entry("p1", &dir);
+        // 开关关着：不动。
+        let msg = w.auto_continue(&e, &id, 7).unwrap();
+        assert!(msg.contains("这边不再做"), "{msg}");
+        assert_eq!(hosted_ids(&w), vec![id.clone()]);
+        // 别的会话台已经为这次上限接着做了（同一个标注文件）。
+        w.index
+            .annotate(Vendor::Pi, &id, crate::index::Edit::AutoContinue(true))
+            .unwrap();
+        let other = Index::open(&dir.join("index"), Vec::new()).unwrap();
+        assert!(other.claim_continue(Vendor::Pi, &id, 7).unwrap());
+        let msg = w.auto_continue(&e, &id, 7).unwrap();
+        assert!(msg.contains("这边不再做"), "{msg}");
+        assert_eq!(tab_ids(&dir), Vec::<String>::new(), "没开标签页");
+        // 别的会话台又为更晚的一次上限接着做了：这边排队到现在的旧任务（上一次上限）也不做（审计第 5 条再修）。
+        assert!(other.claim_continue(Vendor::Pi, &id, 9).unwrap());
+        let msg = w.auto_continue(&e, &id, 7).unwrap();
+        assert!(msg.contains("这边不再做"), "{msg}");
+        assert_eq!(hosted_ids(&w), vec![id.clone()], "在跑的进程没被结束");
     }
 
     #[test]

@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use ratatui::style::Color;
 
 use crate::core::{SessionState, Vendor};
+use crate::ui::term_reply::{PASTE_END, PASTE_START};
 
 /// 一套颜色。字段名是角色，不是色值。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,17 +142,25 @@ impl Theme {
 
     /// 跟随终端深浅色：`HUITAI_THEME=light|dark` 优先，其次问终端背景色（OSC 11），
     /// 再看 `COLORFGBG`，都没有就用深色。必须在进原始模式、开备用屏之前调用。
-    pub fn detect() -> Theme {
+    /// 第二个值说明终端的回答是不是可能还在路上（等超时了），调用方据此开 [`crate::ui::term_reply::ReplyFilter`]。
+    /// 第三项是等回答期间读到的、不是终端回答的字节（用户已经敲的键），交给运行层当按键补上。
+    pub fn detect() -> (Theme, Pending, Vec<u8>) {
         let env = |k: &str| std::env::var(k).ok();
-        let light = match env("HUITAI_THEME").as_deref() {
+        let forced = match env("HUITAI_THEME").as_deref() {
             Some("light") => Some(true),
             Some("dark") => Some(false),
             _ => None,
-        }
-        .or_else(|| query_background().map(is_light))
-        .or_else(|| env("COLORFGBG").and_then(|v| colorfgbg_is_light(&v)))
-        .unwrap_or(false);
-        if light { Theme::LIGHT } else { Theme::DARK }
+        };
+        let (background, pending, typed) = match forced {
+            Some(_) => (None, Pending::None, Vec::new()),
+            None => query_background(),
+        };
+        let light = forced
+            .or_else(|| background.map(is_light))
+            .or_else(|| env("COLORFGBG").and_then(|v| colorfgbg_is_light(&v)))
+            .unwrap_or(false);
+        let theme = if light { Theme::LIGHT } else { Theme::DARK };
+        (theme, pending, typed)
     }
 }
 
@@ -190,46 +199,153 @@ pub fn parse_osc11(reply: &[u8]) -> Option<(u8, u8, u8)> {
     Some((parts.next()??, parts.next()??, parts.next()??))
 }
 
-/// 问终端背景色，最多等 100ms。不是终端或终端不回答就是 `None`。
-fn query_background() -> Option<(u8, u8, u8)> {
+/// 等终端回答超时的时候，回答还可能在路上（手机 SSH 往返慢）：晚到的回答会被当成按键读进来。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pending {
+    /// 回答都到齐了，或者没发查询。
+    None,
+    /// 一个字节都没收到：整段回答可能晚到。
+    Fresh,
+    /// 收到了 OSC 11 回答的开头：剩下的半截可能晚到。
+    Partial,
+}
+
+/// 最多等终端回答这么久。本地终端几毫秒就回，手机 SSH 一般一次往返内回。
+const REPLY_WAIT: Duration = Duration::from_secs(1);
+
+/// 问终端背景色。不是终端或终端不回答，颜色就是 `None`。第三项见 [`typed_bytes`]。
+fn query_background() -> (Option<(u8, u8, u8)>, Pending, Vec<u8>) {
     use ratatui::crossterm::terminal;
     let stdin = io::stdin();
     // SAFETY: isatty 只读取 fd 状态。
     if unsafe { libc::isatty(stdin.as_raw_fd()) } != 1 {
-        return None;
+        return (None, Pending::None, Vec::new());
     }
-    terminal::enable_raw_mode().ok()?;
-    let reply = ask_osc11(stdin.as_raw_fd());
+    if terminal::enable_raw_mode().is_err() {
+        return (None, Pending::None, Vec::new());
+    }
+    let (reply, pending, typed) = ask_colors(stdin.as_raw_fd(), REPLY_WAIT);
     let _ = terminal::disable_raw_mode();
-    parse_osc11(&reply?)
+    (reply.as_deref().and_then(parse_osc11), pending, typed)
 }
 
-fn ask_osc11(fd: i32) -> Option<Vec<u8>> {
+/// 发 OSC 11 查询，紧跟一个 DA1（`ESC [ c`）当哨兵：终端按顺序作答，几乎都会回 DA1，
+/// 读到 DA1 的回答就说明前面该来的都来了（terminal-colorsaurus、neovim 同样做法）。
+/// 返回 OSC 11 的回答（终端不支持就没有）、超时时回答是不是还可能在路上，和这期间用户敲的键（[`typed_bytes`]）：
+/// 这些字节已经从终端读走了，不交出去就丢了（审计第 9 条：等回答时敲的 `/` 没了，后面的 `d` 成了删除）。
+fn ask_colors(fd: i32, wait: Duration) -> (Option<Vec<u8>>, Pending, Vec<u8>) {
     let mut out = io::stdout();
-    out.write_all(b"\x1b]11;?\x1b\\").ok()?;
-    out.flush().ok()?;
-    let deadline = Instant::now() + Duration::from_millis(100);
-    let mut reply = Vec::new();
-    let mut buf = [0u8; 64];
-    while !(reply.ends_with(b"\x07") || reply.ends_with(b"\x1b\\")) {
-        let left = deadline.checked_duration_since(Instant::now())?;
+    if out
+        .write_all(b"\x1b]11;?\x1b\\\x1b[c")
+        .and_then(|()| out.flush())
+        .is_err()
+    {
+        return (None, Pending::None, Vec::new());
+    }
+    let deadline = Instant::now() + wait;
+    let mut got = Vec::new();
+    let mut buf = [0u8; 256];
+    loop {
+        let (osc, da1) = split_replies(&got);
+        // 读到了一段粘贴的开头：等它收完再走，不然剩下的半截会被当成按键（审计第 8 条）。
+        if da1 && !paste_open(&got) {
+            return (osc.map(<[u8]>::to_vec), Pending::None, typed_bytes(&got));
+        }
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
         let mut pfd = libc::pollfd {
             fd,
             events: libc::POLLIN,
             revents: 0,
         };
-        let ms = i32::try_from(left.as_millis()).unwrap_or(100);
+        let ms = i32::try_from(left.as_millis()).unwrap_or(i32::MAX);
         // SAFETY: pfd 是有效的单个 pollfd。
         if unsafe { libc::poll(&mut pfd, 1, ms) } <= 0 {
-            return None;
+            break;
         }
-        let n = io::stdin().lock().read(&mut buf).ok()?;
-        if n == 0 {
-            return None;
+        match io::stdin().lock().read(&mut buf) {
+            Ok(n) if n > 0 => got.extend_from_slice(&buf[..n]),
+            _ => break,
         }
-        reply.extend_from_slice(&buf[..n]);
     }
-    Some(reply)
+    // 超时：OSC 11 的回答收全了就用（DA1 晚到由 crossterm 当内部事件丢掉，不会变成按键）；
+    // 收了开头没收全，或者什么都没收到，剩下的可能晚到。
+    let typed = typed_bytes(&got);
+    match split_replies(&got) {
+        (Some(osc), _) => (Some(osc.to_vec()), Pending::None, typed),
+        _ if got.windows(2).any(|w| w == b"\x1b]") => (None, Pending::Partial, typed),
+        _ if got.last() == Some(&0x1b) => (None, Pending::Partial, typed),
+        _ => (None, Pending::Fresh, typed),
+    }
+}
+
+/// 读到的字节里最后一段括号粘贴还没收到结尾。
+pub fn paste_open(buf: &[u8]) -> bool {
+    let last = |needle: &str| {
+        buf.windows(needle.len())
+            .rposition(|w| w == needle.as_bytes())
+    };
+    last(PASTE_START).is_some_and(|s| last(PASTE_END).is_none_or(|e| e < s))
+}
+
+/// 等回答时读到的字节去掉终端的回答（OSC 回答到 BEL 或 ST 止、DA1 回答 `ESC [ ?` … `c`，没收全的半截到末尾都算，
+/// 末尾单独一个 ESC 也当回答的开头），剩下的按原顺序就是用户这期间敲的键。
+pub fn typed_bytes(buf: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < buf.len() {
+        let rest = &buf[i..];
+        if rest.starts_with(b"\x1b]") {
+            let end = (2..rest.len()).find_map(|j| match rest[j] {
+                0x07 => Some(j + 1),
+                b'\\' if rest[j - 1] == 0x1b => Some(j + 1),
+                _ => None,
+            });
+            i += end.unwrap_or(rest.len());
+            continue;
+        }
+        if rest.starts_with(b"\x1b[?") {
+            let body = rest[3..]
+                .iter()
+                .position(|b| !(b.is_ascii_digit() || *b == b';'));
+            match body {
+                None => break,
+                Some(p) if rest[3 + p] == b'c' => {
+                    i += 3 + p + 1;
+                    continue;
+                }
+                Some(_) => {}
+            }
+        }
+        if rest == [0x1b] {
+            break;
+        }
+        out.push(buf[i]);
+        i += 1;
+    }
+    out
+}
+
+/// 从读到的字节里找 OSC 11 的完整回答（`ESC ] 11 ;` 起，到 BEL 或 ST 止，含首尾）和 DA1 的回答（`ESC [ ?` … `c`）。
+pub fn split_replies(buf: &[u8]) -> (Option<&[u8]>, bool) {
+    let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
+    let osc = find(buf, b"\x1b]11;").and_then(|start| {
+        let body = &buf[start..];
+        let end = body.iter().enumerate().find_map(|(i, &b)| match b {
+            0x07 => Some(i + 1),
+            b'\\' if i > 0 && body[i - 1] == 0x1b => Some(i + 1),
+            _ => None,
+        })?;
+        Some(&body[..end])
+    });
+    let da1 = find(buf, b"\x1b[?").is_some_and(|start| {
+        buf[start + 3..]
+            .iter()
+            .find(|b| !(b.is_ascii_digit() || **b == b';'))
+            == Some(&b'c')
+    });
+    (osc, da1)
 }
 
 /// `a` 往 `b` 走 `k`（0–1）。主题色都是 RGB；别的颜色没法混，原样用 `a`。
@@ -256,6 +372,28 @@ mod tests {
             Some((0xff, 0xfe, 0xfd))
         );
         assert_eq!(parse_osc11(b"garbage"), None);
+    }
+
+    #[test]
+    fn splits_osc11_and_da1_replies() {
+        let full = b"\x1b]11;rgb:1414/1717/2929\x1b\\\x1b[?62;22c";
+        let (osc, da1) = split_replies(full);
+        assert_eq!(osc, Some(&b"\x1b]11;rgb:1414/1717/2929\x1b\\"[..]));
+        assert!(da1);
+        assert_eq!(parse_osc11(osc.unwrap()), Some((0x14, 0x17, 0x29)));
+        // BEL 结尾。
+        let (osc, da1) = split_replies(b"\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[?1;2c");
+        assert_eq!(osc, Some(&b"\x1b]11;rgb:ffff/ffff/ffff\x07"[..]));
+        assert!(da1);
+        // 终端不支持 OSC 11：只有 DA1。
+        assert_eq!(split_replies(b"\x1b[?6c"), (None, true));
+        // 到了半截：OSC 没收尾、DA1 没到或没到全。
+        assert_eq!(split_replies(b"\x1b]11;rgb:1414/17"), (None, false));
+        assert_eq!(
+            split_replies(b"\x1b]11;rgb:1414/1717/2929\x1b\\\x1b[?62;2"),
+            (Some(&b"\x1b]11;rgb:1414/1717/2929\x1b\\"[..]), false)
+        );
+        assert_eq!(split_replies(b""), (None, false));
     }
 
     #[test]

@@ -26,15 +26,25 @@ impl App {
             KeyCode::Left | KeyCode::Char('h') => return self.change_setting(cursor, false),
             KeyCode::Right | KeyCode::Char('l') => return self.change_setting(cursor, true),
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char(',' | 'q') => {
-                self.overlay = Overlay::None;
-                return vec![Effect::SaveConfig(self.config.clone())];
+                return self.close_settings();
             }
             _ => {}
         }
         Vec::new()
     }
 
+    /// 关设置页：改过设置才存（读设置失败时用的是默认值，什么都没改就存会把原来的设置和账号盖掉）。
+    pub(super) fn close_settings(&mut self) -> Vec<Effect> {
+        self.overlay = Overlay::None;
+        if !std::mem::take(&mut self.settings_changed) {
+            return Vec::new();
+        }
+        vec![Effect::SaveConfig(self.config.clone())]
+    }
+
     fn change_setting(&mut self, cursor: usize, forward: bool) -> Vec<Effect> {
+        // 开机自动打开（第 2 项）不在设置文件里，由运行层写登录项。
+        self.settings_changed |= cursor != 2;
         match cursor {
             0 => {
                 let now = self.config.preferred_terminal.as_deref();
@@ -59,8 +69,7 @@ impl App {
             5 => self.config.auto_ascii_input = !self.config.auto_ascii_input,
             6 => self.config.backup_all_claude = !self.config.backup_all_claude,
             7 => self.config.check_updates = !self.config.check_updates,
-            8 => self.config.auto_upgrade_clis = !self.config.auto_upgrade_clis,
-            9 => {
+            8 => {
                 let all = BackKey::ALL;
                 let i = all
                     .iter()

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use huitai::core::{Config, SessionState, Vendor};
+use huitai::sources::FoldGroup;
 use huitai::ui::app::Effect;
 use huitai::ui::rows::{GroupKey, Row};
 use huitai::ui::{App, Theme};
@@ -115,26 +116,52 @@ fn b_toggles_background_and_saves_it_in_config() {
         [Effect::SaveConfig(cfg)] => assert!(cfg.show_background),
         other => panic!("{other:?}"),
     }
-    assert!(visible_ids(&app).contains(&"c-auto-1".to_owned()));
+    // 显示后台对话：自动运行的对话统一收进「自动运行的对话」折叠组，不摊在各个项目里；组默认收起。
+    let auto = GroupKey::Fold(FoldGroup::Auto);
+    let in_auto = |app: &App, id: &str| {
+        let l = app.list();
+        group(app, &auto).is_some_and(|g| {
+            g.items
+                .iter()
+                .any(|&i| l.entries[i].session.id.to_string() == id)
+        })
+    };
+    assert!(in_auto(&app, "c-auto-1"));
     assert!(
-        group(&app, &project("/Users/demo/projects/ops")).is_some(),
-        "显示后台对话时只有后台对话的组也出来"
+        !visible_ids(&app).contains(&"c-auto-1".to_owned()),
+        "组默认收起"
+    );
+    assert!(
+        group(&app, &project("/Users/demo/projects/ops")).is_none(),
+        "只有后台对话的项目不再单独出来"
     );
     assert!(group(&app, &project(SHOP)).unwrap().background.is_empty());
     assert_eq!(selected_id(&app).as_deref(), Some("c-shop-1"), "选中不跳");
     let text = screen(&mut app, 120);
-    assert!(text.contains("按待办做：结算页骨架屏"), "{text}");
+    assert!(
+        !text.contains("按待办做：结算页骨架屏"),
+        "组收起时不露出来：{text}"
+    );
+    assert!(text.contains("自动运行的对话"), "{text}");
     assert!(!text.contains("另有 2 条后台"));
 
-    // 选中一条后台对话再藏起来：停在它那组的标题上。
+    // 展开折叠组，选中一条后台对话再藏起来：那组消失，选中落到别处。
     app.key(key(KeyCode::Home));
+    for _ in 0..100 {
+        if app.selected_group().is_some_and(|g| g.key == auto) {
+            break;
+        }
+        app.key(key(KeyCode::Down));
+    }
+    assert_eq!(app.selected_group().unwrap().key, auto);
+    app.key(key(KeyCode::Enter));
     select_id(&mut app, "c-auto-1");
     match app.key(key(KeyCode::Char('b'))).as_slice() {
         [Effect::SaveConfig(cfg)] => assert!(!cfg.show_background),
         other => panic!("{other:?}"),
     }
-    assert!(selected_id(&app).is_none());
-    assert_eq!(app.selected_group().unwrap().key, project(SHOP));
+    assert_ne!(selected_id(&app).as_deref(), Some("c-auto-1"));
+    assert!(app.selected_group().is_some(), "选中落在还在的组上");
 }
 
 #[test]
@@ -144,7 +171,7 @@ fn show_background_setting_is_remembered_across_launches() {
         ..Config::default()
     };
     let app = app_with(SHOP, cfg, &[]);
-    assert!(visible_ids(&app).contains(&"c-auto-1".to_owned()));
+    assert!(group(&app, &GroupKey::Fold(FoldGroup::Auto)).is_some());
     let json = serde_json::to_string(&app.config).unwrap();
     let back: Config = serde_json::from_str(&json).unwrap();
     assert!(back.show_background);

@@ -46,9 +46,9 @@ pub use cli_upgrade::{CliReport, CliResult, CliUpgrade};
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// 滚轮一格移动几行。
 const WHEEL_STEP: usize = 3;
-/// 设置页里可以改的项数（首选终端、回收站天数、开机自动打开、闲置收回、等你闪烁、自动切英文、备份对话、检查新版本、自动升级各家 CLI、
+/// 设置页里可以改的项数（首选终端、回收站天数、开机自动打开、闲置收回、等你闪烁、自动切英文、备份对话、检查新版本、
 /// 回到会话台的键）。
-const SETTINGS_ITEMS: usize = 10;
+const SETTINGS_ITEMS: usize = 9;
 /// 首选终端可选值：跟随当前终端、Ghostty、Kaku。
 pub const TERMINAL_CHOICES: [Option<&str>; 3] = [None, Some("ghostty"), Some("kaku")];
 /// 不归会话台托管的对话，会话文件在这之内写过就算它在别处在用（桌面端、别的终端、后台任务里跑着）：
@@ -432,6 +432,8 @@ pub struct App {
     interrupted_shown: bool,
     /// 「开机自动打开会话台」开着没有（登录项文件在不在）。
     pub autostart: bool,
+    /// 这次打开设置页后改过设置没有：没改过，关设置页时不存。
+    settings_changed: bool,
     /// 各组的收起状态（三家共用）。
     pub folds: Folds,
     /// 项目的显示名和整组归档（index 标注里存的，三家共用）。
@@ -464,6 +466,8 @@ pub struct App {
     looking: Option<(SessionId, Duration)>,
     /// 会话台自己的标签页在不在前台（终端报焦点才知道，不报就一直当在）：不在时选着也不算看过。
     pub board_front: bool,
+    /// 最近一次按 d 删的是哪家：汇总页里按 u 恢复它（汇总里删的可能是别家的，审计第 23 条）。
+    pub last_trashed: Option<Vendor>,
     /// 这次运行里已经发出过的自动继续（对话 id、那次上限的可继续时刻）：标注写回来之前不重复发。
     auto_sent: HashSet<(SessionId, i64)>,
     pub areas: Areas,
@@ -508,6 +512,7 @@ impl App {
             interrupted: HashSet::new(),
             interrupted_shown: false,
             autostart: false,
+            settings_changed: false,
             folds: Folds::default(),
             projects: HashMap::new(),
             launch_focused: [false; Vendor::SLOTS],
@@ -524,6 +529,7 @@ impl App {
             clock: Duration::ZERO,
             looking: None,
             board_front: true,
+            last_trashed: None,
             auto_sent: HashSet::new(),
             areas: Areas::default(),
             last_click: None,

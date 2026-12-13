@@ -1,5 +1,5 @@
 //! 顶栏「更新」按钮：有能一键升的各家 CLI 才出现、带底色；按 U 或点一下开始升，升级中显示进度，
-//! 全成功后自己消失；有没升上的变成「N 家没升上」，点开看原文，U 再试。自动升级的结果只进状态栏。
+//! 全成功后自己消失；有没升上的变成「N 家没升上」，点开看原文，U 再试。
 
 mod ui_support;
 
@@ -35,7 +35,7 @@ fn result(vendor: Vendor, ok: bool, text: &str) -> CliResult {
     }
 }
 
-/// 有能一键升的才有按钮；只有新版标记（比如自带更新的还没满 24 小时、要手动跑的）不出按钮。
+/// 有能一键升的才有按钮；只有新版标记（比如要手动跑的）不出按钮。
 #[test]
 fn button_only_when_something_can_be_upgraded() {
     let mut app = demo_app(Vendor::Claude);
@@ -187,27 +187,6 @@ fn failure_clears_when_fixed_elsewhere() {
     app.set_cli_report(report(&[], &[]));
     assert_eq!(app.cli_upgrade, CliUpgrade::Idle);
     assert!(!top(&mut app).contains("没升上"));
-}
-
-/// 自动升级的结果只在状态栏说一句，不动按钮；成了的标记去掉。
-#[test]
-fn auto_results_go_to_the_status_line() {
-    let mut app = demo_app(Vendor::Claude);
-    app.set_cli_report(report(
-        &[(Vendor::Codex, "0.172.0"), (Vendor::Pi, "1.6.1")],
-        &[Vendor::Codex, Vendor::Pi],
-    ));
-    app.cli_auto_done(vec![
-        result(Vendor::Codex, true, "已升到 0.172.0"),
-        result(Vendor::Pi, false, "没升上：x"),
-    ]);
-    assert_eq!(
-        app.status.as_deref(),
-        Some("已自动升级：Codex 0.172.0；pi 自动升级没成（ai doctor 看原文，按 U 再试）")
-    );
-    assert_eq!(app.cli_upgrade, CliUpgrade::Idle);
-    assert_eq!(app.cli_ready, vec![Vendor::Pi]);
-    assert!(top(&mut app).contains(" 更新 "));
 }
 
 /// 窄终端：按钮比额度优先留着。

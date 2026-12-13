@@ -358,6 +358,23 @@ impl Scanner {
     }
 }
 
+/// 跟着一路写到终端的字节，判断此刻是不是停在完整的地方（不在转义序列、字符串序列或 UTF-8 字符中间）。
+/// attach 客户端补发自己的序列前看它，和守护进程补标题用的是同一个判断（[`Scanner::at_boundary`]）。
+#[derive(Debug, Default)]
+pub struct Boundary(Tail);
+
+impl Boundary {
+    pub fn feed(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0.push(b);
+        }
+    }
+
+    pub fn clean(&self) -> bool {
+        self.0.clean()
+    }
+}
+
 /// 跟着放出去的字节走的极简终端解析：只为知道停在哪儿，不认具体序列。
 #[derive(Debug, Default)]
 struct Tail {

@@ -119,8 +119,7 @@ impl App {
         }
         if self.overlay != Overlay::None {
             if let Overlay::Settings { .. } = self.overlay {
-                self.overlay = Overlay::None;
-                return vec![Effect::SaveConfig(self.config.clone())];
+                return self.close_settings();
             }
             self.overlay = Overlay::None;
             return Vec::new();

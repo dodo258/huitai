@@ -198,6 +198,41 @@ fn forget_removes_session_from_restore_list() {
     assert!(Tabs::load(&path).unwrap().records().is_empty());
 }
 
+/// 新建的对话认领到真实 id：记录换成真实 id 和 `ai attach <真实 id>`，标签页、工作目录、标题不变，落了盘；
+/// 没记着的 id 改键什么也不做。
+#[test]
+fn rekey_moves_record_to_real_id() {
+    let dir = TestDir::new("rekey").at("data");
+    let path = dir.join("tabs.json");
+    let term = FakeTerminal::default();
+    let mut tabs = Tabs::load(&path).unwrap();
+    let tmp = SessionId::from("new-codex-1");
+    let real = SessionId::from("real-1");
+    let mut started = cmd("new-codex-1");
+    started.cwd = PathBuf::from("/tmp/started-here");
+    tabs.open_or_focus(&term, &tmp, &started, T).unwrap();
+    let before = tabs.records()[&tmp].clone();
+
+    tabs.rekey(&tmp, real.clone(), cmd("real-1")).unwrap();
+    tabs.rekey(
+        &SessionId::from("never-opened"),
+        SessionId::from("x"),
+        cmd("x"),
+    )
+    .unwrap();
+
+    let saved = Tabs::load(&path).unwrap();
+    let records = saved.records();
+    assert_eq!(records.keys().collect::<Vec<_>>(), vec![&real]);
+    let rec = &records[&real];
+    assert_eq!(rec.args, vec!["attach".to_owned(), "real-1".to_owned()]);
+    assert_eq!(rec.program, before.program);
+    assert_eq!(rec.cwd, before.cwd);
+    assert_eq!(rec.title, before.title);
+    assert_eq!(rec.handle, before.handle);
+    assert_eq!(tabs.records(), records);
+}
+
 #[test]
 fn failed_open_is_reported_and_not_recorded() {
     let dir = TestDir::new("fail").at("data");

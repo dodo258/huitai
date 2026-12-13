@@ -43,10 +43,16 @@ pub(super) fn list(buf: &mut Buffer, head: Rect, area: Rect, app: &App, t: &Them
                 )],
                 vec![],
             );
+            let mut hints = Vec::new();
             if !s.all {
+                hints.push("⌃A 各家一起搜");
+            }
+            // 搜索词不是自己打的（比如终端发来的字被当成了按键）也一眼看得出怎么出去。
+            hints.push("Esc 清掉搜索词，回到列表");
+            for (i, text) in hints.into_iter().enumerate() {
                 let mut hint = vec![sp("  ", fg(t.faint))];
-                hint.extend(key_hints("⌃A 各家一起搜", t, accent));
-                row(buf, line(3), hint, vec![]);
+                hint.extend(key_hints(text, t, accent));
+                row(buf, line(3 + i as u16), hint, vec![]);
             }
             return;
         }

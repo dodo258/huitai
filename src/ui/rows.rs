@@ -115,6 +115,7 @@ impl From<Vec<usize>> for Bucket {
 
 /// 把一家的对话分组。entries 已按「置顶在前、新的在前」排好（index 的 list 顺序）。
 /// `interrupted` 里的对话只出现在最上面的「被中断」组；`show_background` 为假时自动运行的对话藏进组的 `background`。
+/// 开着「显示后台对话」时，自动运行的对话不摊在各个项目里，统一收进「自动运行的对话」折叠组（关着时仍藏在各自项目的后台计数里）。
 /// `projects` 里标了整组归档的项目排在「归档」之后，组标题提示「已归档」、不编号。
 pub fn groups(
     entries: &[Entry],
@@ -142,7 +143,9 @@ pub fn groups(
             archived.push(i, hidden);
         } else if e.note.pinned {
             pinned.push(i);
-        } else if let Some(f) = fold_group(cwd, home) {
+        } else if let Some(f) = fold_group(cwd, home)
+            .or((e.session.automatic && show_background).then_some(FoldGroup::Auto))
+        {
             folds.entry(f).or_default().push(i, hidden);
         } else {
             let b = buckets.entry(cwd).or_default();
@@ -212,6 +215,7 @@ pub fn groups(
     for (f, label) in [
         (FoldGroup::Agentq, "agentq 工作树"),
         (FoldGroup::Loose, "零散对话"),
+        (FoldGroup::Auto, "自动运行的对话"),
     ] {
         // 只有后台对话的 agentq 工作树、零散对话也留组标题（「另有 N 条后台」），底栏的后台计数才找得到出处。
         if let Some(b) = folds

@@ -137,6 +137,21 @@ impl Tabs {
         self.update(|open| open.remove(session))
     }
 
+    /// 新建的对话认领到真实 id：记录换成 `to` 和它的命令（`ai attach <真实 id>`），标签页、工作目录、标题不变，
+    /// 落盘。没记着 `from` 就什么也不做。
+    pub fn rekey(&mut self, from: &SessionId, to: SessionId, cmd: Command) -> io::Result<()> {
+        self.update(|open| {
+            let Some(mut rec) = open.known.get(from).cloned() else {
+                return false;
+            };
+            rec.program = cmd.program;
+            rec.args = cmd.args;
+            open.remove(from);
+            open.insert(to, rec);
+            true
+        })
+    }
+
     /// 改一条记录并落盘：先重读文件、在最新内容上改（别的会话台进程这期间记下的标签页不被整份盖掉），
     /// `change` 返回有没有改动，没改就不写。文件坏了以内存里的为准写回。
     fn update(&mut self, change: impl FnOnce(&mut Records) -> bool) -> io::Result<()> {

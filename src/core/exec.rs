@@ -11,10 +11,13 @@ use std::time::{Duration, Instant};
 
 /// 多久看一次子进程结束没有。
 const POLL: Duration = Duration::from_millis(10);
+/// 命令退了以后，读完管道里剩下的输出最少等多久。
+const DRAIN: Duration = Duration::from_millis(100);
 
 /// 跑 `program args`，`stdin` 有值就写进标准输入（写完关掉）；超过 `timeout` 就杀掉。
 /// 退出码 0 返回标准输出（不合法的 UTF-8 换成替换字符）；否则错误里带上标准错误的第一行。
 /// 输出和输入都在别的线程读写，输出再多也不会塞满管道让子进程卡住、超时判断失灵。
+/// 命令退了、它留在后台的进程还占着输出管道时，读输出也只等到同一个截止时间。
 pub fn run<A: AsRef<OsStr>>(
     program: impl AsRef<OsStr>,
     args: &[A],
@@ -117,7 +120,9 @@ fn spawn(
         }
         thread::sleep(POLL);
     };
-    let until = group.then_some(deadline);
+    // 读输出也只等到同一个截止时间：命令退了、它留在后台的进程还占着管道时不跟着等。命令赶在截止前一刻退的，
+    // 管道里剩下的（最多一个管道缓冲）再给一点时间读完。
+    let until = deadline.max(Instant::now() + DRAIN);
     Ok(Output {
         code: status.code(),
         stdout: stdout.finish(until),
@@ -134,18 +139,11 @@ struct Reading {
 }
 
 impl Reading {
-    /// 等读到结尾（给了 `until` 最多等到那时），交回读到的。
-    fn finish(self, until: Option<Instant>) -> String {
-        match until {
-            Some(at) => {
-                let _ = self
-                    .done
-                    .recv_timeout(at.saturating_duration_since(Instant::now()));
-            }
-            None => {
-                let _ = self.done.recv();
-            }
-        }
+    /// 等读到结尾，最多等到 `until`，交回读到的。
+    fn finish(self, until: Instant) -> String {
+        let _ = self
+            .done
+            .recv_timeout(until.saturating_duration_since(Instant::now()));
         let bytes = self
             .buf
             .lock()
@@ -264,6 +262,21 @@ mod tests {
         assert_eq!(out.code, Some(3));
         assert_eq!((out.stdout.as_str(), out.stderr.as_str()), ("a\n", "b\n"));
         assert!(started.elapsed() < Duration::from_secs(15));
+    }
+
+    /// 命令自己马上退了，留在后台的 sleep 还拿着输出管道：读输出也只等到截止时间。
+    #[test]
+    fn run_returns_on_time_when_a_grandchild_keeps_the_pipes() {
+        let started = Instant::now();
+        let out = run(
+            "sh",
+            &["-c", "sleep 3 & echo a; exit 0"],
+            None,
+            Duration::from_millis(200),
+        )
+        .unwrap();
+        assert_eq!(out, "a\n");
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

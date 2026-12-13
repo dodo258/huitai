@@ -528,15 +528,27 @@ impl Screen {
         }
     }
 
+    /// 光标位置和画笔。刚写满一行末列时终端处在「待换行」（下一个字先换行再写），CUP 会清掉这个状态，
+    /// 新终端里下一个字就会盖掉末列：这时改为移到末列、用原属性把那一格重写一遍，让新终端自己进入待换行。
     fn write_cursor(&self, out: &mut String) {
-        let cursor = &self.term.grid().cursor;
-        let _ = write!(
-            out,
-            "\x1b[{};{}H",
-            cursor.point.line.0 + 1,
-            cursor.point.column.0 + 1
-        );
-        Pen::default().apply(&cursor.template, out);
+        let grid = self.term.grid();
+        let cursor = &grid.cursor;
+        let line = cursor.point.line;
+        let mut pen = Pen::default();
+        if cursor.input_needs_wrap {
+            // 末格是宽字符的后半格：从前半格重写这个宽字符。
+            let mut col = cursor.point.column;
+            if col.0 > 0 && grid[line][col].flags.contains(Flags::WIDE_CHAR_SPACER) {
+                col = Column(col.0 - 1);
+            }
+            let cell = &grid[line][col];
+            let _ = write!(out, "\x1b[{};{}H", line.0 + 1, col.0 + 1);
+            pen.apply(cell, out);
+            push_cell_chars(out, cell);
+        } else {
+            let _ = write!(out, "\x1b[{};{}H", line.0 + 1, cursor.point.column.0 + 1);
+        }
+        pen.apply(&cursor.template, out);
     }
 }
 
@@ -718,6 +730,24 @@ mod tests {
             b"\x1b[1;31mred\x1b[0m plain \x1b[38;2;1;2;3;48;5;200mrgb\x1b[0m\r\n\x1b[4:3;58;5;9mcurl\x1b[0m\r\n\xe4\xb8\xad\xe6\x96\x87 wide\x1b[2;3H\x1b[7m",
         );
         assert_restores(&src);
+    }
+
+    /// 写满一行停在待换行：恢复后两边再输入一个字，画面要一样（不能盖掉第一行末尾的 0）。
+    #[test]
+    fn restores_pending_wrap_at_line_end() {
+        for bytes in [
+            &b"1234567890"[..],
+            b"\x1b[1;31m123456789\x1b[4m0\x1b[0m",
+            "12345678中".as_bytes(),
+            b"a\r\nb\r\n1234567890",
+        ] {
+            let mut src = screen_with(10, 3, bytes);
+            let mut copy = assert_restores(&src);
+            src.feed(b"Z");
+            copy.feed(b"Z");
+            assert_eq!(copy.visible_text(), src.visible_text(), "{bytes:?}");
+            assert_eq!(copy.signature(), src.signature(), "{bytes:?}");
+        }
     }
 
     #[test]

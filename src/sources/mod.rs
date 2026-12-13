@@ -361,6 +361,8 @@ pub enum FoldGroup {
     Agentq,
     /// 家目录、临时目录里的零散对话。
     Loose,
+    /// 工具自己开的对话（agentq 的产品经理、审计，Codex 的 exec 审查等），不属于哪个项目的聊天。
+    Auto,
 }
 
 /// 这条对话该不该收进折叠组。按 Claude 的目录编码（非字母数字都换成 `-`）匹配：

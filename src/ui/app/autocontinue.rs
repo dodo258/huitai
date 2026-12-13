@@ -70,7 +70,7 @@ impl App {
             };
             let key = (e.session.id.clone(), unix_secs(at));
             if now < at
-                || e.note.continued == Some(key.1)
+                || e.note.continued.is_some_and(|c| c >= key.1)
                 || self.auto_sent.contains(&key)
                 || !self.stopped_for_input(e)
             {

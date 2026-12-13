@@ -186,6 +186,47 @@ fn running_session_is_kept() {
     assert!(h.alive(&busy));
 }
 
+/// 提醒后 1 秒 CLI 用 OSC 7501 报 working，之后长时间没输出：在跑，不收。
+#[test]
+fn working_reported_right_after_a_signal_is_kept() {
+    let h = IdleHost::start(30);
+    let id = h.launch_detached(
+        "rework",
+        "trap 'exit 0' INT; printf 'ready\\a'; while [ ! -f go ]; do sleep 0.05; done; printf '\\033]7501;state=working\\a'; while :; do sleep 0.05; done",
+    );
+    let mut events = h.host.subscribe();
+    h.advance(Duration::from_secs(1));
+    h.host.file("go", b"");
+    wait_event(
+        &mut events,
+        "报 working",
+        |e| matches!(e, HostEvent::Output { id: x } if *x == id),
+    );
+    h.advance(120 * MIN);
+    assert!(h.daemon.reclaim_idle().is_empty());
+    stays_alive(&h, &id, Duration::from_millis(300));
+}
+
+/// 同一段输出里先 blocked 后 working：最后一个说了算，在跑。
+#[test]
+fn blocked_then_working_in_one_chunk_is_kept() {
+    let h = IdleHost::start(30);
+    let id = h.launch_detached(
+        "flip",
+        "trap 'exit 0' INT; printf ready; while [ ! -f go ]; do sleep 0.05; done; printf '\\033]7501;state=blocked\\a\\033]7501;state=working\\a'; while :; do sleep 0.05; done",
+    );
+    let mut events = h.host.subscribe();
+    h.host.file("go", b"");
+    wait_event(
+        &mut events,
+        "报 working",
+        |e| matches!(e, HostEvent::Output { id: x } if *x == id),
+    );
+    h.advance(120 * MIN);
+    assert!(h.daemon.reclaim_idle().is_empty());
+    stays_alive(&h, &id, Duration::from_millis(300));
+}
+
 #[test]
 fn recent_output_is_kept() {
     let h = IdleHost::start(30);

@@ -1,4 +1,4 @@
-//! 各家 CLI 升级：顶栏「更新」按钮（U 或点一下）、升级进度、没升上的原文（点开看）、自动升级的结果进状态栏。
+//! 各家 CLI 升级：顶栏「更新」按钮（U 或点一下）、升级进度、没升上的原文（点开看）。
 
 use super::*;
 
@@ -122,29 +122,6 @@ impl App {
         } else {
             self.status = Some(format!("{} 家没升上，按 U 或点顶栏看原文", failed.len()));
             self.cli_upgrade = CliUpgrade::Failed(failed);
-        }
-    }
-
-    /// 自动升级跑完的：成了的标记去掉；结果只在状态栏说一句（不弹系统通知），详细的在 `ai doctor`。
-    pub fn cli_auto_done(&mut self, results: Vec<CliResult>) {
-        let done = self.forget_upgraded(&results);
-        let failed: Vec<&str> = results
-            .iter()
-            .filter(|r| !r.ok)
-            .map(|r| r.vendor.name())
-            .collect();
-        let mut parts = Vec::new();
-        if !done.is_empty() {
-            parts.push(format!("已自动升级：{}", done.join("、")));
-        }
-        if !failed.is_empty() {
-            parts.push(format!(
-                "{} 自动升级没成（ai doctor 看原文，按 U 再试）",
-                failed.join("、")
-            ));
-        }
-        if !parts.is_empty() {
-            self.status = Some(parts.join("；"));
         }
     }
 

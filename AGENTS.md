@@ -26,7 +26,7 @@
 | `src/notify/` | 状态变化 → 通知 | `notify(event)` |
 | `src/hotkey/` | 全局热键（Carbon RegisterEventHotKey） | `register(key, cb)` |
 | `src/ime/` | 输入源：会话台在前台切英文键盘布局、离开切回（Carbon TIS，只在主线程调） | `trait InputSources`、`Switcher` |
-| `src/clis/` | 各家 CLI 本身：按 PATH 上的命令认装法（npm/pnpm/bun/yarn/volta、Homebrew formula/cask、官方安装器）和当前版本，按装法查最新版（`cli-versions.json` 缓存 20 小时、10 秒超时、失败不报），给出官方升级命令和为什么只提示；能升的按装法跑官方命令（不用 sudo、可写检查、自带更新器的锁和自己的锁、10 分钟超时、失败给原文、跑完复查 PATH，结果记 `cli-upgrades.json`），定哪些能一键升、自动升（自带更新的等新版出来 24 小时、同一版自动只试一次） | `probe`、`check`、`plan`、`snapshot`、`upgrade`、`auto_due` |
+| `src/clis/` | 各家 CLI 本身：按 PATH 上的命令认装法（npm/pnpm/bun/yarn/volta、Homebrew formula/cask、官方安装器）和当前版本，按装法查最新版（`cli-versions.json` 缓存 20 小时、10 秒超时、失败不报），给出官方升级命令和为什么只提示；主人点了才按装法跑官方命令（不用 sudo、可写检查、自带更新器的锁和自己的锁、查在跑的进程、10 分钟超时、失败给原文、跑完复查 PATH，结果记 `cli-upgrades.json`），定哪些能一键升；后台不自己升 | `probe`、`check`、`plan`、`snapshot`、`upgrade` |
 | `src/export/` | 对话导出成 Markdown：走 `Source::load_transcript` 排版、文件名、存进 `~/Downloads`（重名加序号） | `render`、`file_stem`、`save` |
 | `src/ui/` | ratatui 界面、键鼠、主题。大文件按功能分子文件：`app/`（各功能的 `impl App`）、`view/`（按区域画）、`runtime/`（后台线程 `workers.rs`、动作线程 `jobs.rs`）；新功能放进对应子文件，不往 `app.rs`/`view.rs`/`runtime.rs` 里堆 | 只调上面模块 |
 | `src/cli/` | 子命令：`ai`、`ai doctor`、`ai attach <id>`、`ai export <id>`、`ai list`、`ai search <词>`（只读，`--json` 字段见 README「命令行查询」）、`ai daemon`、`ai update`（会话台自己）、`ai update <家>` / `--all`（各家 CLI，走 `clis::upgrade`） | — |

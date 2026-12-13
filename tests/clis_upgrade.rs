@@ -2,8 +2,8 @@
 //! 被别的同名程序遮住、各种挡住的情况（自带更新器的锁、会话台自己的锁、只能手动的），会话台装到一半没了、
 //! 安装器还在跑时锁还在，安装命令留下的后台进程不拖住升级，轮到每家时现查有没有在跑的
 //! （批中途开的托管对话、别处的进程、查不了都跳过），
-//! 装的是查过的那一版（npm 写死版本，Homebrew 升之前重查），以及哪些能一键升、自动升（自带更新的等 24 小时、
-//! 同一版自动只试一次、跨大版本不升）。不真跑任何安装。
+//! 装的是查过的那一版（npm 写死版本，Homebrew 升之前重查），以及哪些能一键升（自带更新的也能、跨大版本不升），
+//! 旧版写的升级记录照常读。不真跑任何安装。
 
 mod clis_support;
 mod test_dir;
@@ -21,9 +21,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use clis_support::Fake;
 use huitai::clis::{
-    Bases, Install, LoginEnv, Manager, Method, Outcome, RESULTS_FILE, Runner, SELF_UPDATE_GRACE,
-    Status, auto_due, check, last_results, now_secs, plan, probe_one, processes, upgrade,
-    upgrade_from,
+    Bases, Install, LoginEnv, Manager, Method, Outcome, RESULTS_FILE, Runner, Status, check,
+    last_results, now_secs, plan, probe_one, processes, upgrade, upgrade_from,
 };
 use huitai::core::Vendor;
 use test_dir::TestDir;
@@ -205,23 +204,58 @@ fn codex_tree(name: &str) -> (Tree, LoginEnv, Install) {
 fn runs_the_official_command_and_checks_path_afterwards() {
     let (t, login, install) = codex_tree("ok");
     assert_eq!(install.version.as_deref(), Some("0.171.0"));
-    let r = upgrade(&install, "0.172.0", false, &t.runner(&login, T)).unwrap();
+    let r = upgrade(&install, "0.172.0", &t.runner(&login, T)).unwrap();
     assert!(r.ok, "{r:?}");
     assert_eq!(r.message, "已升到 0.172.0");
     assert_eq!(r.command, "npm install -g @openai/codex@0.172.0");
     assert_eq!(t.npm_args().trim(), "install -g @openai/codex@0.172.0");
-    // 记进升级记录，doctor 和自动升级看得到；锁放掉了。
+    // 记进升级记录，doctor 看得到；锁放掉了。
     let last = last_results(&t.p("data"));
     assert_eq!(last.get(&Vendor::Codex), Some(&r));
     assert!(t.p("data").join(RESULTS_FILE).exists());
     assert!(t.lock_free("codex"));
 }
 
+/// 去掉自动升级前写的 `cli-upgrades.json` 每条带 `"auto"`：照常读，再记一次也不丢别家的。
+#[test]
+fn reads_records_written_before_auto_upgrade_was_removed() {
+    let (t, login, install) = codex_tree("old-records");
+    let data = t.p("data");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(
+        data.join(RESULTS_FILE),
+        r#"[{"vendor":"kimi","from":"0.70.0","target":"0.71.0","command":"kimi upgrade",
+            "ok":false,"message":"退出码 1","at":1800000000,"auto":true}]"#,
+    )
+    .unwrap();
+    let kimi = Outcome {
+        vendor: Vendor::Kimi,
+        from: Some("0.70.0".into()),
+        target: "0.71.0".into(),
+        command: "kimi upgrade".into(),
+        ok: false,
+        message: "退出码 1".into(),
+        at: 1_800_000_000,
+    };
+    assert_eq!(last_results(&data).get(&Vendor::Kimi), Some(&kimi));
+    let r = upgrade(&install, "0.172.0", &t.runner(&login, T)).unwrap();
+    let last = last_results(&data);
+    assert_eq!(
+        (last.get(&Vendor::Kimi), last.get(&Vendor::Codex)),
+        (Some(&kimi), Some(&r))
+    );
+    assert!(
+        !fs::read_to_string(data.join(RESULTS_FILE))
+            .unwrap()
+            .contains("\"auto\"")
+    );
+}
+
 #[test]
 fn failure_keeps_the_raw_output() {
     let (t, login, install) = codex_tree("fail");
     t.fake_npm("echo 'npm error code EACCES' >&2\necho 'npm error path /x' >&2\nexit 243");
-    let r = upgrade(&install, "0.172.0", false, &t.runner(&login, T)).unwrap();
+    let r = upgrade(&install, "0.172.0", &t.runner(&login, T)).unwrap();
     assert!(!r.ok);
     assert!(
         r.message
@@ -246,7 +280,6 @@ fn times_out_and_says_so() {
     let r = upgrade(
         &install,
         "0.172.0",
-        false,
         &t.runner(&login, Duration::from_millis(300)),
     )
     .unwrap();
@@ -263,7 +296,7 @@ fn times_out_and_says_so() {
 fn command_succeeded_but_version_did_not_change() {
     let (t, login, install) = codex_tree("same");
     t.fake_npm("echo 'up to date'");
-    let r = upgrade(&install, "0.172.0", false, &t.runner(&login, T)).unwrap();
+    let r = upgrade(&install, "0.172.0", &t.runner(&login, T)).unwrap();
     assert!(!r.ok);
     assert!(
         r.message.contains("还是 0.171.0（要 0.172.0）"),
@@ -283,7 +316,7 @@ fn new_version_hidden_behind_another_copy_on_path() {
     // PATH 上排在 npm 前面还有一份老的 codex（问 --version 答 0.171.0）。
     t.script("old/codex", "echo 'codex-cli 0.171.0'");
     let login = t.login(&["old"]);
-    let r = upgrade(&install, "0.172.0", false, &t.runner(&login, T)).unwrap();
+    let r = upgrade(&install, "0.172.0", &t.runner(&login, T)).unwrap();
     assert!(!r.ok);
     assert!(r.message.contains("被它遮住了"), "{}", r.message);
     assert!(
@@ -304,7 +337,7 @@ fn blocked_cases_do_not_run_anything() {
         hosted: &|| Ok([Vendor::Codex].into()),
         ..t.runner(&login, T)
     };
-    let b = upgrade(&install, "0.172.0", false, &hosted).unwrap_err();
+    let b = upgrade(&install, "0.172.0", &hosted).unwrap_err();
     assert!(b.reason.contains("托管的对话在用它"), "{b:?}");
     assert_eq!(
         b.command.as_deref(),
@@ -312,19 +345,19 @@ fn blocked_cases_do_not_run_anything() {
     );
 
     // 跨大版本：只提示。
-    let b = upgrade(&install, "1.0.0", false, &runner).unwrap_err();
+    let b = upgrade(&install, "1.0.0", &runner).unwrap_err();
     assert!(b.reason.contains("跨大版本"), "{b:?}");
 
     // 别的会话台拿着锁：不升，也不让人自己跑那条。
     let held = t.open_lock("codex");
     held.try_lock().unwrap();
-    let b = upgrade(&install, "0.172.0", false, &runner).unwrap_err();
+    let b = upgrade(&install, "0.172.0", &runner).unwrap_err();
     assert!(b.reason.contains("正在升级"), "{b:?}");
     assert_eq!(b.command, None);
     assert_eq!(t.npm_args(), "", "挡住的都没跑 npm");
     held.unlock().unwrap();
 
-    let r = upgrade(&install, "0.172.0", false, &runner).unwrap();
+    let r = upgrade(&install, "0.172.0", &runner).unwrap();
     assert!(r.ok, "{r:?}");
     assert!(t.lock_free("codex"));
 }
@@ -335,7 +368,7 @@ fn lock_file_left_by_an_old_version_does_not_block() {
     for pid in ["999999".to_owned(), std::process::id().to_string()] {
         let (t, login, install) = codex_tree(&format!("old-lock-{pid}"));
         fs::write(t.p("data/cli-upgrade-codex.lock"), &pid).unwrap();
-        let r = upgrade(&install, "0.172.0", false, &t.runner(&login, T)).unwrap();
+        let r = upgrade(&install, "0.172.0", &t.runner(&login, T)).unwrap();
         assert!(r.ok, "{r:?}");
     }
 }
@@ -376,7 +409,7 @@ fn only_one_of_two_concurrent_upgrades_runs() {
             let (t, login, install, both) = (&t, &login, &install, &both);
             s.spawn(move || {
                 both.wait();
-                let r = upgrade(install, "0.172.0", true, &t.runner(login, T));
+                let r = upgrade(install, "0.172.0", &t.runner(login, T));
                 tx.send(r).unwrap();
             });
         }
@@ -402,7 +435,7 @@ fn upgrade_in_another_process() {
     let t = Tree::of(root, None);
     let login = t.login(&[]);
     let install = t.install(Vendor::Codex, &t.p("npm/bin/codex"), &login);
-    let _ = upgrade(&install, "0.172.0", true, &t.runner(&login, T));
+    let _ = upgrade(&install, "0.172.0", &t.runner(&login, T));
 }
 
 /// 会话台装到一半没了（退出、被杀），安装器还在跑：锁还在，重开的会话台不起第二个；安装器跑完锁就放了。
@@ -429,13 +462,13 @@ fn installer_keeps_the_lock_after_its_board_is_gone() {
     assert_eq!(unsafe { libc::kill(npm, 0) }, 0, "npm 还在跑");
 
     let runner = t.runner(&login, T);
-    let b = upgrade(&install, "0.172.0", true, &runner).unwrap_err();
+    let b = upgrade(&install, "0.172.0", &runner).unwrap_err();
     assert!(b.reason.contains("正在升级"), "{b:?}");
     assert_eq!(t.npm_args().lines().count(), 1, "{}", t.npm_args());
 
     fs::write(t.p("release"), "").unwrap();
     wait_until("安装器跑完、锁放掉", || t.lock_free("codex"));
-    let r = upgrade(&install, "0.173.0", true, &runner).unwrap();
+    let r = upgrade(&install, "0.173.0", &runner).unwrap();
     assert!(r.ok, "{r:?}");
     assert_eq!(r.from.as_deref(), Some("0.172.0"), "孤儿安装器装好的");
 }
@@ -452,7 +485,6 @@ fn background_helper_does_not_hold_up_the_upgrade() {
     let r = upgrade(
         &install,
         "0.172.0",
-        false,
         &t.runner(&login, Duration::from_secs(3)),
     )
     .unwrap();
@@ -470,7 +502,7 @@ fn not_writable_is_manual() {
     let nm = t.p("npm/lib/node_modules");
     fs::set_permissions(&nm, fs::Permissions::from_mode(0o555)).unwrap();
     let install = t.install(Vendor::Codex, &t.p("npm/bin/codex"), &login);
-    let b = upgrade(&install, "0.172.0", false, &t.runner(&login, T)).unwrap_err();
+    let b = upgrade(&install, "0.172.0", &t.runner(&login, T)).unwrap_err();
     assert!(b.reason.contains("不可写"), "{b:?}");
     assert_eq!(t.npm_args(), "");
 }
@@ -486,7 +518,7 @@ fn waits_for_claude_own_updater_lock() {
     fs::create_dir_all(lock.parent().unwrap()).unwrap();
     fs::write(&lock, "123").unwrap();
     let runner = t.runner(&login, T);
-    let b = upgrade(&install, "2.1.340", false, &runner).unwrap_err();
+    let b = upgrade(&install, "2.1.340", &runner).unwrap_err();
     assert!(b.reason.contains("它自己正在更新"), "{b:?}");
     assert_eq!(t.npm_args(), "");
 
@@ -498,7 +530,7 @@ fn waits_for_claude_own_updater_lock() {
         .unwrap()
         .set_modified(old)
         .unwrap();
-    let r = upgrade(&install, "2.1.340", false, &runner).unwrap();
+    let r = upgrade(&install, "2.1.340", &runner).unwrap();
     assert_eq!(
         t.npm_args().trim(),
         "install -g @anthropic-ai/claude-code@2.1.340"
@@ -506,16 +538,15 @@ fn waits_for_claude_own_updater_lock() {
     assert!(!r.ok, "假 npm 没改版本：{r:?}");
 }
 
-fn status(install: Install, latest: &str, seen_at: u64) -> Status {
+fn status(install: Install, latest: &str) -> Status {
     Status {
         install,
         latest: Some(latest.to_owned()),
-        seen_at: Some(seen_at),
     }
 }
 
 #[test]
-fn which_ones_upgrade_now_and_automatically() {
+fn which_ones_upgrade_now() {
     let t = Tree::new("rules");
     let login = t.login(&[]);
     let codex = t.install(
@@ -530,43 +561,20 @@ fn which_ones_upgrade_now_and_automatically() {
     );
 
     // Codex 没有自带安装：有新版就能升。
-    let s = status(codex.clone(), "0.172.0", NOW);
+    let s = status(codex.clone(), "0.172.0");
     assert_eq!(
-        s.upgrade_now(NOW).as_deref(),
+        s.upgrade_now().as_deref(),
         Some("npm install -g @openai/codex@0.172.0")
     );
-    assert!(auto_due(&s, NOW, None));
     // 已是最新、跨大版本：不升。
-    assert_eq!(status(codex.clone(), "0.171.0", NOW).upgrade_now(NOW), None);
-    let major = status(codex.clone(), "1.0.0", NOW);
-    assert_eq!(major.upgrade_now(NOW), None);
-    assert!(!auto_due(&major, NOW, None));
+    assert_eq!(status(codex.clone(), "0.171.0").upgrade_now(), None);
+    assert_eq!(status(codex, "1.0.0").upgrade_now(), None);
 
-    // Claude（npm 装的自带自动更新）：新版出来不满 24 小时先交给它自己，满了还是旧版就照常升。
-    let c = status(claude, "2.1.340", NOW);
-    assert_eq!(c.upgrade_now(NOW + SELF_UPDATE_GRACE - 1), None);
-    assert!(!auto_due(&c, NOW + 60, None));
+    // Claude（npm 装的自带自动更新）：主人改成手动升，查到新版马上就能一键升，不再等它自己装 24 小时。
     assert_eq!(
-        c.upgrade_now(NOW + SELF_UPDATE_GRACE).as_deref(),
+        status(claude, "2.1.340").upgrade_now().as_deref(),
         Some("npm install -g @anthropic-ai/claude-code@2.1.340")
     );
-    assert!(auto_due(&c, NOW + SELF_UPDATE_GRACE, None));
-
-    // 同一版自动升过一次（不管成没成）就不再自动试；手动升的失败不算，下一版照常。
-    let tried = |auto: bool, ok: bool, target: &str| Outcome {
-        vendor: Vendor::Codex,
-        from: Some("0.171.0".into()),
-        target: target.into(),
-        command: "npm install -g @openai/codex@0.172.0".into(),
-        ok,
-        message: String::new(),
-        at: NOW,
-        auto,
-    };
-    assert!(!auto_due(&s, NOW, Some(&tried(true, false, "0.172.0"))));
-    assert!(!auto_due(&s, NOW, Some(&tried(true, true, "0.172.0"))));
-    assert!(auto_due(&s, NOW, Some(&tried(false, false, "0.172.0"))));
-    assert!(auto_due(&s, NOW, Some(&tried(true, false, "0.170.0"))));
 }
 
 /// 缓存里最新是 1.3.0，缓存有效期内仓库出了 2.0.0：npm 装的写死 1.3.0，不会装上 2.0.0。
@@ -593,7 +601,7 @@ fn npm_installs_the_checked_version_not_a_new_major() {
     assert_eq!(s.newer(), Some("1.3.0"), "不满 20 小时，用缓存里的");
 
     let runner = t.runner(&login, T);
-    let r = upgrade_from(&s.install, "1.3.0", true, &runner, &bases).unwrap();
+    let r = upgrade_from(&s.install, "1.3.0", &runner, &bases).unwrap();
     assert!(r.ok, "{r:?}");
     assert_eq!(r.message, "已升到 1.3.0");
     assert_eq!(t.npm_args().trim(), "install -g @openai/codex@1.3.0");
@@ -644,14 +652,14 @@ fn every_package_manager_names_the_version() {
 fn does_not_downgrade_one_that_updated_itself_meanwhile() {
     let (t, login, install) = codex_tree("meanwhile");
     t.write_version("@openai/codex", "0.173.0");
-    let b = upgrade(&install, "0.172.0", true, &t.runner(&login, T)).unwrap_err();
+    let b = upgrade(&install, "0.172.0", &t.runner(&login, T)).unwrap_err();
     assert!(b.reason.contains("本机已是 0.173.0"), "{b:?}");
     assert_eq!(b.command, None);
     assert_eq!(t.npm_args(), "");
     assert!(t.lock_free("codex"));
 }
 
-/// Homebrew 不能指定版本：升之前重查。仓库出了新大版本就只提示，并写回缓存（按钮和自动升级跟着没有）；
+/// Homebrew 不能指定版本：升之前重查。仓库出了新大版本就只提示，并写回缓存（按钮跟着没有）；
 /// 没查到也不升；还是同一个大版本就升到重查到的那一版。
 #[test]
 fn homebrew_rechecks_right_before_upgrading() {
@@ -667,9 +675,9 @@ fn homebrew_rechecks_right_before_upgrading() {
     let now = now_secs();
     let look = || check(&t.data, vec![install.clone()], now, &bases, T).remove(0);
     publish("1.3.0");
-    assert!(auto_due(&look(), now, None));
+    assert!(look().upgrade_now().is_some());
     let runner = t.runner(&login, T);
-    let go = || upgrade_from(&install, "1.3.0", true, &runner, &bases);
+    let go = || upgrade_from(&install, "1.3.0", &runner, &bases);
 
     // 重查没查到：不升，缓存不动。
     fake.route(api, 500, "oops");
@@ -686,8 +694,7 @@ fn homebrew_rechecks_right_before_upgrading() {
     assert_eq!(t.brew_args(), "", "没跑 brew");
     let s = look();
     assert_eq!(s.newer(), Some("2.0.0"), "重查到的写回缓存");
-    assert_eq!(s.upgrade_now(now), None);
-    assert!(!auto_due(&s, now, None));
+    assert_eq!(s.upgrade_now(), None);
 
     // 仓库撤回到本机这一版：没有要升的。
     publish("1.2.0");
@@ -695,7 +702,7 @@ fn homebrew_rechecks_right_before_upgrading() {
     assert!(b.reason.contains("不比它新"), "{b:?}");
     assert_eq!(t.brew_args(), "");
 
-    // 同一个大版本里又出了一版：升到它，记的也是它（自动升级按这一版只试一次）。
+    // 同一个大版本里又出了一版：升到它，记的也是它。
     t.fake_brew("1.4.0");
     publish("1.4.0");
     let r = go().unwrap();
@@ -725,37 +732,35 @@ fn two_vendors(name: &str) -> (Tree, LoginEnv, Vec<(Install, &'static str)>) {
     (t, login, batch)
 }
 
-/// 升第一家时开了第二家的托管对话：轮到第二家时现问，跳过它并说明原因；自动、手动都一样。
+/// 升第一家时开了第二家的托管对话：轮到第二家时现问，跳过它并说明原因。
 #[test]
 fn conversation_opened_mid_batch_skips_that_vendor() {
-    for auto in [true, false] {
-        let (t, login, batch) = two_vendors(&format!("mid-hosted-{auto}"));
-        let started = t.p("upgrading");
-        let runner = Runner {
-            hosted: &|| {
-                Ok(if started.exists() {
-                    [Vendor::Kimi].into()
-                } else {
-                    HashSet::new()
-                })
-            },
-            ..t.runner(&login, T)
-        };
-        let mut results = batch
-            .iter()
-            .map(|(install, target)| upgrade(install, target, auto, &runner));
-        assert!(results.next().unwrap().unwrap().ok);
-        let b = results.next().unwrap().unwrap_err();
-        assert_eq!(b.vendor, Vendor::Kimi);
-        assert!(b.reason.contains("会话台托管的对话在用它"), "{b:?}");
-        assert_eq!(
-            b.command.as_deref(),
-            Some("npm install -g @moonshot-ai/kimi-code@0.71.0")
-        );
-        assert_eq!(t.npm_args().trim(), "install -g @openai/codex@0.172.0");
-        assert!(t.lock_free("kimi"), "锁放掉了");
-        assert!(!last_results(&t.data).contains_key(&Vendor::Kimi));
-    }
+    let (t, login, batch) = two_vendors("mid-hosted");
+    let started = t.p("upgrading");
+    let runner = Runner {
+        hosted: &|| {
+            Ok(if started.exists() {
+                [Vendor::Kimi].into()
+            } else {
+                HashSet::new()
+            })
+        },
+        ..t.runner(&login, T)
+    };
+    let mut results = batch
+        .iter()
+        .map(|(install, target)| upgrade(install, target, &runner));
+    assert!(results.next().unwrap().unwrap().ok);
+    let b = results.next().unwrap().unwrap_err();
+    assert_eq!(b.vendor, Vendor::Kimi);
+    assert!(b.reason.contains("会话台托管的对话在用它"), "{b:?}");
+    assert_eq!(
+        b.command.as_deref(),
+        Some("npm install -g @moonshot-ai/kimi-code@0.71.0")
+    );
+    assert_eq!(t.npm_args().trim(), "install -g @openai/codex@0.172.0");
+    assert!(t.lock_free("kimi"), "锁放掉了");
+    assert!(!last_results(&t.data).contains_key(&Vendor::Kimi));
 }
 
 /// 升第一家时别的终端里开了第二家（不归会话台托管）：同样跳过，说出进程号。
@@ -774,8 +779,8 @@ fn outside_process_mid_batch_skips_that_vendor() {
         ..t.runner(&login, T)
     };
     let (codex, kimi) = (&batch[0], &batch[1]);
-    assert!(upgrade(&codex.0, codex.1, true, &runner).unwrap().ok);
-    let b = upgrade(&kimi.0, kimi.1, true, &runner).unwrap_err();
+    assert!(upgrade(&codex.0, codex.1, &runner).unwrap().ok);
+    let b = upgrade(&kimi.0, kimi.1, &runner).unwrap_err();
     assert!(
         b.reason.contains("别处有 1 个它的进程在跑（进程号 4242）"),
         "{b:?}"
@@ -791,14 +796,14 @@ fn cannot_tell_counts_as_running() {
         hosted: &|| Err(io::Error::other("握手应答不对")),
         ..t.runner(&login, T)
     };
-    let b = upgrade(&install, "0.172.0", true, &broken).unwrap_err();
+    let b = upgrade(&install, "0.172.0", &broken).unwrap_err();
     assert!(b.reason.contains("托管的对话"), "{b:?}");
     assert!(b.reason.contains("握手应答不对"), "{b:?}");
     let broken = Runner {
         processes: &|| Err(io::Error::other("ps 启动失败")),
         ..t.runner(&login, T)
     };
-    let b = upgrade(&install, "0.172.0", false, &broken).unwrap_err();
+    let b = upgrade(&install, "0.172.0", &broken).unwrap_err();
     assert!(b.reason.contains("查不了本机有没有它的进程在跑"), "{b:?}");
     assert!(b.reason.contains("ps 启动失败"), "{b:?}");
     assert_eq!(t.npm_args(), "");
@@ -811,7 +816,7 @@ fn blocks(t: &Tree, login: &LoginEnv, install: &Install, target: &str, command: 
         // 没挡住的接着跑升级命令，马上结束就行。
         ..t.runner(login, T)
     };
-    match upgrade(install, target, false, &runner) {
+    match upgrade(install, target, &runner) {
         Ok(_) => false,
         Err(b) => {
             assert!(b.reason.contains("进程号 4242"), "{command}：{b:?}");
@@ -901,11 +906,11 @@ fn homebrew_and_native_installs_wait_too() {
         processes: &|| Ok(old.clone()),
         ..t.runner(&login, T)
     };
-    let b = upgrade_from(&gemini, "1.3.0", true, &runner, &bases).unwrap_err();
+    let b = upgrade_from(&gemini, "1.3.0", &runner, &bases).unwrap_err();
     assert!(b.reason.contains("1 个它的进程在跑（进程号 77）"), "{b:?}");
     assert_eq!(t.brew_args(), "");
     assert_eq!(b.command.as_deref(), Some("brew upgrade gemini-cli"));
-    let r = upgrade_from(&gemini, "1.3.0", true, &t.runner(&login, T), &bases).unwrap();
+    let r = upgrade_from(&gemini, "1.3.0", &t.runner(&login, T), &bases).unwrap();
     assert!(r.ok, "{r:?}");
 
     // Claude 原生版：`~/.local/share/claude/versions/<版本>`，旧版还在跑；家目录名里有空格也认得出。
@@ -976,7 +981,7 @@ fn real_ps_sees_a_real_process() {
         processes: &processes,
         ..t.runner(&login, T)
     };
-    let r = upgrade(&install, "0.172.0", false, &runner);
+    let r = upgrade(&install, "0.172.0", &runner);
     let listed = processes().unwrap();
     child.kill().unwrap();
     child.wait().unwrap();

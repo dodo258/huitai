@@ -375,3 +375,48 @@ fn notes_written_before_the_split_are_moved_on_open() {
     more.sort();
     assert_eq!(more, ["agy-1", "agy-2", "f-1"]);
 }
+
+/// 审计第 5 条：多开的会话台各有一份标注。一边关掉自动继续，另一边内存里还开着，认领也要失败；
+/// 同一次上限只能认领一次，换了下一次上限才能再认领。认领后内存里的标注跟着换成文件里的。
+#[test]
+fn claim_continue_rereads_the_file_and_claims_each_reset_once() {
+    let env = Env::new("claim-continue");
+    env.write_session("a", "修购物车", "好");
+    let a = env.open();
+    a.refresh();
+    a.annotate(Vendor::Claude, &id("a"), Edit::AutoContinue(true))
+        .unwrap();
+    let b = env.open();
+    let note = |index: &huitai::index::Index| {
+        index
+            .list(Vendor::Claude)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.session.id == id("a"))
+            .unwrap()
+            .note
+    };
+    assert!(note(&b).auto_continue);
+
+    // 同一次上限：A 认领到，B（内存里还没续过）认领不到。
+    assert!(a.claim_continue(Vendor::Claude, &id("a"), 100).unwrap());
+    assert!(!b.claim_continue(Vendor::Claude, &id("a"), 100).unwrap());
+    assert_eq!(note(&b).continued, Some(100), "B 内存里要换成文件里的");
+    assert!(!a.claim_continue(Vendor::Claude, &id("a"), 100).unwrap());
+    // 下一次上限能再认领一次。
+    assert!(b.claim_continue(Vendor::Claude, &id("a"), 200).unwrap());
+    // 审计第 5 条（再修）：记录已经是更晚的 200，迟到的 100 的旧任务认领不到，记录也不退回去。
+    assert!(!a.claim_continue(Vendor::Claude, &id("a"), 100).unwrap());
+    assert_eq!(note(&a).continued, Some(200));
+
+    // A 关掉；B 内存里还开着，认领要失败，也不写回「已续过」。
+    a.annotate(Vendor::Claude, &id("a"), Edit::AutoContinue(false))
+        .unwrap();
+    assert!(note(&b).auto_continue, "B 还没重读，内存里仍是开着");
+    assert!(!b.claim_continue(Vendor::Claude, &id("a"), 300).unwrap());
+    assert_eq!(note(&b), Note::default());
+    assert_eq!(note(&env.open()), Note::default());
+
+    // 没开过自动继续的对话认领不到。
+    assert!(!a.claim_continue(Vendor::Claude, &id("zz"), 100).unwrap());
+}

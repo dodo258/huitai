@@ -264,7 +264,7 @@ pub(super) fn settings(
         })
         .collect();
     let account_lines = multi.len().max(1) as u16;
-    let boxr = centered(area, 64, 18 + account_lines);
+    let boxr = centered(area, 64, 17 + account_lines);
     fill(buf, boxr, t.bar);
     let inner = Rect {
         x: boxr.x + 3,
@@ -333,15 +333,6 @@ pub(super) fn settings(
             .to_owned(),
         ),
         (
-            "自动升级",
-            match (cfg.auto_upgrade_clis, cfg.check_updates) {
-                (true, true) => "开 · 各家 CLI 没有对话在跑时升，不跨大版本",
-                (true, false) => "开 · 要先开「检查新版本」",
-                (false, _) => "关 · 顶栏「更新」手动升",
-            }
-            .to_owned(),
-        ),
-        (
             "回会话台",
             match cfg.back_key.label() {
                 Some(key) => format!("{key} · 对话里按它回来，对话在后台继续"),
@@ -373,7 +364,7 @@ pub(super) fn settings(
     }
     row(
         buf,
-        line(12),
+        line(11),
         vec![
             sp(format!("{:<8}", "呼出键"), fg(t.muted)),
             sp(cfg.hotkey.clone(), fg(t.text)),
@@ -384,7 +375,7 @@ pub(super) fn settings(
     if multi.is_empty() {
         row(
             buf,
-            line(13),
+            line(12),
             vec![
                 sp(format!("{:<8}", "账号"), fg(t.muted)),
                 sp("每家一个", fg(t.text)),
@@ -398,7 +389,7 @@ pub(super) fn settings(
         let label = if i == 0 { "账号" } else { "" };
         row(
             buf,
-            line(13 + i as u16),
+            line(12 + i as u16),
             vec![
                 sp(format!("{label:<8}"), fg(t.muted)),
                 sp(format!("{} ", v.mark()), fg(t.accent(*v))),
@@ -409,13 +400,13 @@ pub(super) fn settings(
     }
     row(
         buf,
-        line(14 + account_lines),
+        line(13 + account_lines),
         vec![sp("↑↓ 选择 · ←→ 修改 · Esc 保存并关闭", fg(t.faint))],
         vec![],
     );
     row(
         buf,
-        line(15 + account_lines),
+        line(14 + account_lines),
         vec![sp(
             "其余在 ~/Library/Application Support/huitai/config.json",
             fg(t.faint),

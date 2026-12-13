@@ -80,18 +80,38 @@ impl Trash {
         self
     }
 
-    /// `~/Library/Application Support/huitai/trash`，保留天数取设置（读不了用默认）。
-    /// 每个进程第一次取它时（会话台启动）清一次过期的。
+    /// `~/Library/Application Support/huitai/trash`，保留天数取设置。设置读不了（config.json 或 accounts.json 坏了）
+    /// 时这个进程不清理（按 0 天，删除时也不清），原因记进 `purge.log`（每个进程记一次）。不在这里清过期的：
+    /// 会话台启动时调 [`Trash::purge_expired_once`]，`ai list`/`ai search` 这些只读命令不清。
     pub fn default_location() -> Option<Self> {
+        static WARNED: Once = Once::new();
         let dir = Config::data_dir()?;
-        let days = Config::default_path()
-            .and_then(|p| Config::load(&p).ok())
-            .unwrap_or_default()
-            .trash_days;
-        let trash = Self::new(dir.join("trash")).keep_days(days);
+        let config = Config::default_path()?;
+        Some(Self::with_config(dir.join("trash"), &config, &WARNED))
+    }
+
+    /// 保留天数取 `config` 里的；读不了取 0（不清理），第一次读不了时把原因记进 `purge.log`。
+    fn with_config(root: PathBuf, config: &Path, warned: &Once) -> Self {
+        let days = match Config::load(config) {
+            Ok(c) => c.trash_days,
+            Err(e) => {
+                warned.call_once(|| {
+                    append_log(
+                        &root,
+                        SystemTime::now(),
+                        &[format!("设置读不了，这次不清理回收站：{e}")],
+                    );
+                });
+                0
+            }
+        };
+        Self::new(root).keep_days(days)
+    }
+
+    /// 清一次过期的条目，每个进程只清一次（会话台启动时调）；出错记进 `purge.log`。
+    pub fn purge_expired_once(&self) {
         static STARTUP: Once = Once::new();
-        STARTUP.call_once(|| trash.purge_expired_logged(SystemTime::now()));
-        Some(trash)
+        STARTUP.call_once(|| self.purge_expired_logged(SystemTime::now()));
     }
 
     pub fn root(&self) -> &Path {
@@ -228,16 +248,7 @@ impl Trash {
             Ok(p) => p,
             Err(e) => vec![e.to_string()],
         };
-        if problems.is_empty() {
-            return;
-        }
-        let secs = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let lines: String = problems.iter().map(|p| format!("{secs} {p}\n")).collect();
-        let _ = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.root.join(PURGE_LOG))
-            .and_then(|mut f| f.write_all(lines.as_bytes()));
+        append_log(&self.root, now, &problems);
     }
 
     /// 清掉进回收站超过保留天数的条目（只删回收站自己目录里的东西，原路径一概不碰），返回清不掉的原因。
@@ -483,6 +494,21 @@ fn remove_entry_dir(dir: &Path) -> io::Result<()> {
         }
     }
     fs::remove_dir(dir).map_err(|e| ctx(e, dir))
+}
+
+/// 往 `purge.log` 追加几行（带时间戳）；回收站目录还没有就建上。写不进去不报：只是记录。
+fn append_log(root: &Path, now: SystemTime, problems: &[String]) {
+    if problems.is_empty() {
+        return;
+    }
+    let secs = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let lines: String = problems.iter().map(|p| format!("{secs} {p}\n")).collect();
+    let _ = fs::create_dir_all(root);
+    let _ = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root.join(PURGE_LOG))
+        .and_then(|mut f| f.write_all(lines.as_bytes()));
 }
 
 fn ctx(e: io::Error, path: &Path) -> io::Error {
@@ -933,6 +959,40 @@ mod tests {
             .unwrap();
         let left: Vec<String> = trash.list().unwrap().into_iter().map(|e| e.id).collect();
         assert_eq!(left, vec!["b".to_owned()]);
+    }
+
+    /// 设置读不了（这里是 accounts.json 坏了）：不按默认 30 天清，31 天前的条目删除时也不清，原因记进 purge.log。
+    #[test]
+    fn unreadable_config_never_purges() {
+        let d = TestDir::new("purge-bad-config");
+        fs::write(d.join("config.json"), r#"{"trash_days":0}"#).unwrap();
+        fs::write(d.join("accounts.json"), "{").unwrap();
+        let warned = Once::new();
+        let trash = Trash::with_config(d.join("trash"), &d.join("config.json"), &warned);
+        let (a, b) = (d.join("a.jsonl"), d.join("b.jsonl"));
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+        let old = SystemTime::now() - 31 * DAY;
+        trash
+            .move_in_with(Vendor::Pi, "a", std::slice::from_ref(&a), old, &rename_excl)
+            .unwrap();
+        trash.purge_expired_logged(SystemTime::now());
+        trash
+            .move_in(Vendor::Pi, "b", std::slice::from_ref(&b))
+            .unwrap();
+        assert_eq!(trash.list().unwrap().len(), 2, "过期条目被清了");
+        let log = fs::read_to_string(d.join("trash").join(PURGE_LOG)).unwrap();
+        assert!(log.contains("设置读不了，这次不清理回收站"), "{log}");
+        assert!(log.contains("accounts.json"), "{log}");
+        // 同一个进程只记一次。
+        Trash::with_config(d.join("trash"), &d.join("config.json"), &warned);
+        let again = fs::read_to_string(d.join("trash").join(PURGE_LOG)).unwrap();
+        assert_eq!(again.lines().count(), 1);
+        // 设置读得了就照设置的天数。
+        fs::remove_file(d.join("accounts.json")).unwrap();
+        fs::write(d.join("config.json"), r#"{"trash_days":7}"#).unwrap();
+        let ok = Trash::with_config(d.join("trash"), &d.join("config.json"), &Once::new());
+        assert_eq!(ok.keep_days, 7);
     }
 
     #[test]

@@ -27,7 +27,14 @@ fn start(home: &Home, id: &str, script: &str) -> (SessionId, Attachment) {
 fn start_detached(home: &Home, id: &str, script: &str) -> SessionId {
     let (id, att) = start(home, id, script);
     assert_eq!(
-        host::request(&home.data, &Request::Detach { id: id.clone() }).unwrap(),
+        host::request(
+            &home.data,
+            &Request::Detach {
+                id: id.clone(),
+                client: None
+            }
+        )
+        .unwrap(),
         Response::Ok
     );
     drop(att);

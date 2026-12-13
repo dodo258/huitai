@@ -54,6 +54,8 @@ pub(crate) fn clip(mut m: PreviewMessage) -> PreviewMessage {
     if let Some((i, _)) = m.text.char_indices().nth(PREVIEW_CHARS) {
         m.text.truncate(i);
         m.text.push('…');
+        // truncate 不还内存：不缩的话，预览缓存里每条截短的大消息还占着整条的容量。
+        m.text.shrink_to_fit();
     }
     m
 }
@@ -198,6 +200,21 @@ mod tests {
     fn one_line_flattens_and_truncates() {
         assert_eq!(one_line("修 登录\n页面", 80), "修 登录 页面");
         assert_eq!(one_line("一二三四五", 3), "一二三…");
+    }
+
+    #[test]
+    fn clip_gives_back_the_memory_of_a_big_message() {
+        let m = clip(PreviewMessage {
+            role: crate::sources::Role::Assistant,
+            text: "字".repeat(512 * 1024 / 3),
+            at: None,
+        });
+        assert_eq!(m.text.chars().count(), PREVIEW_CHARS + 1);
+        assert!(
+            m.text.capacity() <= m.text.len() + 16,
+            "{}",
+            m.text.capacity()
+        );
     }
 
     #[test]

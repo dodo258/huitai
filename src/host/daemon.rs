@@ -31,8 +31,8 @@ use super::interrupt::{self, Records};
 use super::outbox::Outbox;
 use super::power::PowerAssertion;
 use super::protocol::{
-    self, BoardInfo, Build, EndReason, HelloReply, HostEvent, HostedInfo, KIND_END, KIND_EVENT,
-    KIND_FOCUS, KIND_INPUT, KIND_OUTPUT, KIND_REQUEST, KIND_RESIZE, KIND_RESPONSE,
+    self, BoardInfo, Build, EndReason, HelloReply, HostEvent, HostedInfo, KIND_CLIENT, KIND_END,
+    KIND_EVENT, KIND_FOCUS, KIND_INPUT, KIND_OUTPUT, KIND_REQUEST, KIND_RESIZE, KIND_RESPONSE,
     MIN_CLIENT_PROTOCOL, OLD_CLIENT, Request, Response, RunRecord, SpawnSpec,
 };
 use super::pty;
@@ -246,6 +246,8 @@ impl Running {
 struct Client {
     id: u64,
     out: Arc<Outbox>,
+    /// 同一条连接，被换掉时用来停掉它的输入。
+    conn: UnixStream,
 }
 
 impl Client {
@@ -257,7 +259,14 @@ impl Client {
         let out = Outbox::start(writer, restore + CLIENT_BACKLOG, move || {
             let _ = closer.shutdown(Shutdown::Both);
         });
-        Ok(Self { id, out })
+        let conn = stream.try_clone()?;
+        Ok(Self { id, out, conn })
+    }
+
+    /// 被别处接走：马上不再收它的输入（读它的线程读到结尾就退出），积压的输出和结束原因照常发完。
+    fn replaced(&self) {
+        let _ = self.conn.shutdown(Shutdown::Read);
+        self.end(&EndReason::Elsewhere);
     }
 
     /// 实时输出：积压超过上限时不收，返回 `false`（调用方断开它）。
@@ -583,8 +592,8 @@ fn serve(
             cols,
             rows,
         } => attach(shared, stream, &id, &env, cols, rows),
-        Request::Detach { id } => {
-            let r = shared.detach(&id);
+        Request::Detach { id, client } => {
+            let r = shared.detach(&id, client);
             reply(&mut stream, r)
         }
         Request::Kill { id } => {
@@ -831,11 +840,18 @@ impl Shared {
         Response::Ok
     }
 
-    fn detach(&self, id: &SessionId) -> Response {
+    /// `only` 带了编号时只脱开那个客户端：它已经被别处接走就什么都不做，不能把接走的那个脱开。
+    fn detach(&self, id: &SessionId, only: Option<u64>) -> Response {
         let Some(hosted) = self.find(id) else {
             return not_found(id);
         };
-        let client = lock(&hosted.state).client.take();
+        let client = {
+            let mut st = lock(&hosted.state);
+            if only.is_some_and(|c| st.client.as_ref().is_none_or(|now| now.id != c)) {
+                return Response::Ok;
+            }
+            st.client.take()
+        };
         if let Some(client) = client {
             client.end(&EndReason::Detached);
             for e in detached_events(id) {
@@ -1219,7 +1235,7 @@ fn attach_to(
             },
         }
         if let Some(old) = st.client.take() {
-            old.end(&EndReason::Elsewhere);
+            old.replaced();
         }
         let run = st.run.as_ref().expect("上面刚确认或启动过");
         let mut snapshot = run.screen.restore_sequence();
@@ -1227,6 +1243,7 @@ fn attach_to(
         snapshot.extend_from_slice(title_sequence(&prefix, st.title.as_deref()).as_bytes());
         let client = Client::new(client_id, &stream, snapshot.len())?;
         client.send_all(KIND_RESPONSE, &serde_json::to_vec(&Response::Ok)?);
+        client.send_all(KIND_CLIENT, &client_id.to_be_bytes());
         for part in snapshot.chunks(RESTORE_CHUNK) {
             client.send_all(KIND_OUTPUT, part);
         }
@@ -1273,6 +1290,10 @@ fn pump_client_input(
             .is_some_and(|c| c.id == client_id)
     };
     while let Ok(Some(frame)) = protocol::read_frame(stream) {
+        // 被别处接走后它的输入、尺寸、焦点都不再算数（接管时已停掉读，这里挡住已经读进来的那一帧）。
+        if !still_attached() {
+            return;
+        }
         match frame.kind {
             KIND_INPUT => {
                 // CLI 自己开了焦点上报时，焦点切换原样到这里；它会重画，闲置判断不当开跑。
@@ -1467,13 +1488,17 @@ fn forward_output(shared: &Shared, hosted: &Hosted, chunk: &[u8]) -> Option<Vec<
     }
     let now = shared.clock.now();
     run.activity.output(now);
-    if signals.iter().any(needs_you) {
-        run.activity.signal(now);
+    // 按信号在这段里的先后处理，最后一个说了算（先 blocked 后 working 是在跑）。
+    let mut working = false;
+    for s in &signals {
+        if matches!(s, Signal::Status(Status::Working)) {
+            run.activity.working(now);
+            working = true;
+        } else if needs_you(s) {
+            run.activity.signal(now);
+        }
     }
     // CLI 明说在跑（OSC 7501 working）：不等节流，马上报一次有输出。
-    let working = signals
-        .iter()
-        .any(|s| matches!(s, Signal::Status(Status::Working)));
     run.screen.feed(chunk);
     let replies = run.screen.take_replies();
     // 持锁时不能写 PTY：CLI 不读输入时会一直卡住，整个守护进程跟着卡在这条对话的锁上。
@@ -1495,7 +1520,15 @@ fn forward_output(shared: &Shared, hosted: &Hosted, chunk: &[u8]) -> Option<Vec<
         *last_output_event = Some(Instant::now());
         events.push(HostEvent::Output { id: id.clone() });
     }
-    for s in signals {
+    // 最后一个 working 之前要你回来的信号已被它盖掉（和上面闲置收回的判断一样最后一个说了算）：不再报，
+    // 不然提醒排在有输出后面、灯停在刚做完，紧跟的输出又被当成提醒后的收尾重画（审计第 6 条）。
+    let last_working = signals
+        .iter()
+        .rposition(|s| matches!(s, Signal::Status(Status::Working)));
+    for (i, s) in signals.into_iter().enumerate() {
+        if last_working.is_some_and(|w| i < w) && needs_you(&s) {
+            continue;
+        }
         events.push(match s {
             // 程序状态不加新事件：要你回来的和响铃走同一条路（旧版会话台也认得），在跑的已经报过有输出。
             Signal::Bell => HostEvent::Bell { id: id.clone() },

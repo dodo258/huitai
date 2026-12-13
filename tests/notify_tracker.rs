@@ -236,6 +236,27 @@ fn exit_stops_and_drops_the_pending_alert() {
     assert!(n.poll(t0 + Duration::from_secs(1)).is_empty());
 }
 
+/// 进程退了以后才到的「看过」「前后台」「脱开」（`w` 打开的对话 /exit 后回到会话台补的 Seen）：不当成新开跑的，
+/// 状态仍是已停，过了安静时长也不会变成「刚做完」。
+#[test]
+fn late_seen_after_exit_stays_stopped() {
+    let t0 = Instant::now();
+    let mut n = Notifier::with_quiet(ms(100));
+    started(&mut n, "a", t0);
+    n.notify(id("a"), Activity::Exited, t0 + ms(10));
+    for late in [
+        Activity::Seen,
+        Activity::Focus(true),
+        Activity::Focus(false),
+        Activity::Detached,
+    ] {
+        n.notify(id("a"), late, t0 + ms(20));
+        assert_eq!(n.state(&id("a")), SessionState::Stopped);
+    }
+    assert!(n.settle(t0 + Duration::from_secs(30)).is_empty());
+    assert_eq!(n.state(&id("a")), SessionState::Stopped);
+}
+
 #[test]
 fn sessions_are_independent_and_alerts_come_out_in_id_order() {
     let t0 = Instant::now();

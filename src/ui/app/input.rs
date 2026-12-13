@@ -142,12 +142,15 @@ impl App {
                 return self.annotate(|e| Edit::Archive(!e.note.archived));
             }
             Action::AutoContinue => return self.toggle_auto_continue(),
-            Action::Trash => {
-                if let Some(e) = self.selected_entry() {
-                    return vec![Effect::Trash(Box::new(e.clone()))];
-                }
+            Action::Trash => return self.trash(),
+            // 汇总页里删的可能是别家的：u 恢复最近删的那家；列表页照旧是当前标签那家。
+            Action::Untrash => {
+                let v = match (&self.board, self.last_trashed) {
+                    (Some(_), Some(v)) => v,
+                    _ => self.vendor,
+                };
+                return vec![Effect::Untrash(v)];
             }
-            Action::Untrash => return vec![Effect::Untrash(self.vendor)],
             Action::PutBack => return self.put_back(),
             Action::Kill => return self.ask_kill(),
             Action::Editor => return self.with_dir(Effect::Editor),
@@ -225,6 +228,55 @@ impl App {
             }],
             None => Vec::new(),
         }
+    }
+
+    /// d：删进回收站。还有进程开着它（会话台托管着、或别处在用）的不删：pi 这类按原路径往下写的 CLI
+    /// 会在原处另起一个文件，前后的对话拆成两半、恢复时原路径已被占（审计第 2 条）。
+    fn trash(&mut self) -> Vec<Effect> {
+        let Some(e) = self.selected_entry() else {
+            return Vec::new();
+        };
+        // 可能就是会话台新建、还托管在临时 id 下没认领下来的那条（界面上显示已停，CLI 正写着它）：也算在跑。
+        if self.selected_kind() == Selected::Running || self.aliased.contains(&e.session.id) {
+            self.status = Some("对话还在跑，先在它的标签页里结束再删".to_owned());
+            return Vec::new();
+        }
+        if self.elsewhere(e) {
+            self.status = Some("对话在别处开着（桌面端或别的终端），先在那边结束再删".to_owned());
+            return Vec::new();
+        }
+        let e = Box::new(e.clone());
+        self.last_trashed = Some(e.session.vendor);
+        vec![Effect::Trash(e)]
+    }
+
+    /// 括号粘贴进来的一段字：只放进搜索框和底栏的输入框（改名、新建目录），别处一概不收，
+    /// 免得粘贴的字一个个被当成快捷键（审计第 8 条）。换行和控制字符去掉。
+    pub fn paste(&mut self, text: &str) -> Vec<Effect> {
+        let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+        if clean.is_empty() {
+            return Vec::new();
+        }
+        self.status = None;
+        self.touched = true;
+        let root = self.projects_root();
+        match &mut self.prompt {
+            Some(Prompt::Rename { text, .. } | Prompt::RenameProject { text, .. }) => {
+                text.push_str(&clean);
+                return Vec::new();
+            }
+            Some(Prompt::NewDir { picker, .. }) => {
+                picker.edit(|t| t.push_str(&clean));
+                picker.refresh_new_row(&root, &self.launch_dir, Path::exists);
+                return Vec::new();
+            }
+            Some(_) => return Vec::new(),
+            None => {}
+        }
+        if self.overlay != Overlay::None || self.reader.is_some() || self.search.is_none() {
+            return Vec::new();
+        }
+        self.edit_query(|q| q.push_str(&clean))
     }
 
     /// x：在跑的问一句再结束；被中断的（没在跑）直接移出「被中断」组。

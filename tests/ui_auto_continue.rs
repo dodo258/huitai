@@ -103,6 +103,9 @@ fn does_not_fire() {
     // 已经为这次上限送过（标注里记着）。
     let mut app = armed(Some(unix(resume_at())));
     assert!(app.auto_continue_due(after()).is_empty(), "已送过");
+    // 审计第 5 条（再修）：已经为更晚的一次上限送过，这次旧的不再送。
+    let mut app = armed(Some(unix(resume_at()) + 3600));
+    assert!(app.auto_continue_due(after()).is_empty(), "更晚的已送过");
     // 关着。
     let mut app = demo_app(Vendor::Claude);
     app.set_moment(SessionId::from(ID), limited(Some(resume_at())));

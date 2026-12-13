@@ -99,6 +99,12 @@ impl Activity {
         self.settled = true;
     }
 
+    /// CLI 明说在跑（OSC 7501 working）：不管离提醒信号多近，都不再算闲置。
+    pub fn working(&mut self, now: Instant) {
+        self.settled = false;
+        self.last_output = now;
+    }
+
     /// 改了窗口大小、标签页焦点切换（CLI 会重画）。
     pub fn nudge(&mut self, now: Instant) {
         self.last_nudge = Some(now);
@@ -191,6 +197,17 @@ mod tests {
             "之后又有输出，从那时重新算"
         );
         assert!(a.quiet(false, t0 + 50 * MIN, LIMIT));
+    }
+
+    #[test]
+    fn working_right_after_signal_is_running() {
+        let t0 = Instant::now();
+        let mut a = settled_at(t0);
+        // 提醒后 1 秒（还在收尾重画的时间内）CLI 报 working，之后长时间没输出。
+        a.output(t0 + Duration::from_secs(1));
+        a.working(t0 + Duration::from_secs(1));
+        assert!(!a.settled());
+        assert!(!a.should_reclaim(false, t0 + 120 * MIN, LIMIT));
     }
 
     #[test]

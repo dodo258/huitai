@@ -25,15 +25,14 @@ pub fn run(vendor: Option<Vendor>, data_dir: &Path, mut say: impl FnMut(Line)) {
         Ok(l) => l,
         Err(e) => return say((format!("登录 shell 没跑完，找不到各家 CLI：{e}"), false)),
     };
-    let now = clis::now_secs();
     let statuses = clis::check(
         data_dir,
         clis::probe(&login, &home),
-        now,
+        clis::now_secs(),
         &clis::Bases::official(),
         clis::TIMEOUT,
     );
-    let targets = match pick(&statuses, vendor, now) {
+    let targets = match pick(&statuses, vendor) {
         Ok(t) => t,
         Err(msg) => return say(msg),
     };
@@ -48,17 +47,17 @@ pub fn run(vendor: Option<Vendor>, data_dir: &Path, mut say: impl FnMut(Line)) {
     for s in targets {
         let latest = s.newer().unwrap_or_default();
         eprintln!("升级 {} {} → {latest} …", s.install.vendor, version(s));
-        let r = clis::upgrade(&s.install, latest, false, &runner);
+        let r = clis::upgrade(&s.install, latest, &runner);
         say(line(s.install.vendor, r));
     }
 }
 
 /// 要升哪几家。点名的：没装、已是最新、只能自己跑的给一句话（只能自己跑的带命令）；`--all`：能一键升的全部。
-fn pick(statuses: &[Status], vendor: Option<Vendor>, now: u64) -> Result<Vec<&Status>, Line> {
+fn pick(statuses: &[Status], vendor: Option<Vendor>) -> Result<Vec<&Status>, Line> {
     let Some(v) = vendor else {
         let all: Vec<&Status> = statuses
             .iter()
-            .filter(|s| s.upgrade_now(now).is_some())
+            .filter(|s| s.upgrade_now().is_some())
             .collect();
         if all.is_empty() {
             return Err((

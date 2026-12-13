@@ -315,6 +315,11 @@ fn search_without_hits() {
     app.set_hits(Vendor::Claude, "z", Vec::new());
     let text = dump(&render(&mut app, W, H));
     assert!(text.contains("没找到「z」"));
+    // 搜索词不是自己打的也看得出怎么出去：Esc 一步回到列表。
+    assert!(text.contains("Esc 清掉搜索词，回到列表"));
+    assert_snapshot("search-no-hits", &text);
+    app.key(key(KeyCode::Esc));
+    assert!(app.search.is_none());
 }
 
 #[test]
