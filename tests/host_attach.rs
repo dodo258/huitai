@@ -417,10 +417,27 @@ fn detach_with_a_stale_client_number_leaves_the_new_tab_alone() {
     );
     // B 还接着：再给它发一次输入也收得到回应之前，先确认登记表里仍是接着的，且 B 没收到结束原因。
     assert!(host.info(&id).unwrap().attached);
-    assert!(matches!(
-        b.recv(Some(Duration::from_millis(300))),
-        Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
-    ));
+    // CLI 的 hi 可能晚于 B 的快照才到（机器慢时），那是输出不是脱开；300ms 里只要没收到结束原因就算没被脱开。
+    let quiet_until = std::time::Instant::now() + Duration::from_millis(300);
+    loop {
+        let left = quiet_until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match b.recv(Some(left)) {
+            Ok(AttachMsg::Output(_)) => {}
+            Ok(other) => panic!("B 被脱开了：{other:?}"),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                break;
+            }
+            Err(e) => panic!("读 B 出错：{e}"),
+        }
+    }
     // 带对编号的照常脱开。
     let current = b.writer().client();
     assert_eq!(
