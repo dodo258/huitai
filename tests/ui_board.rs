@@ -214,30 +214,28 @@ fn renders_vendor_marks_projects_and_counts() {
     load_preview(&mut app);
     let text = dump(&render(&mut app, W, H));
     let lines: Vec<&str> = text.lines().collect();
-    assert!(lines[1].contains("待处理和在跑的 · 各家"), "{}", lines[1]);
-    // 每行标题前是那家的标记，后面是项目名；状态灯在右边状态列。
-    let (title, status) = lines[2]
-        .split_once("✻ 给博客加 RSS 订阅  blog")
-        .unwrap_or_else(|| panic!("{}", lines[2]));
-    assert!(!title.contains('◆'), "{}", lines[2]);
-    // 要你处理的状态在灯后写短词，和顶栏「待处理」一套说法；在跑的只有转圈。
-    assert!(status.contains("◆ 等回复"), "{}", lines[2]);
-    assert!(lines[3].contains("π RSS 初稿  blog"), "{}", lines[3]);
-    assert!(lines[3].contains("✓ 待读"), "{}", lines[3]);
+    assert!(lines[2].contains("待处理和在跑的 · 各家"), "{}", lines[2]);
+    // 列表区里的第几行。
+    let rows = &lines[usize::from(app.areas.list.y)..];
+    // 每行：状态灯在第 5 格，然后是那家的标记、项目名、标题；要你处理的状态右边写短词（和顶栏「待处理」一套说法），
+    // 在跑的只有转圈。
+    let has = |i: usize, parts: &[&str]| {
+        let mut rest = rows[i];
+        for p in parts {
+            let at = rest
+                .find(p)
+                .unwrap_or_else(|| panic!("第 {i} 行缺「{p}」：{}", rows[i]));
+            rest = &rest[at + p.len()..];
+        }
+    };
+    has(0, &["◆  ✻ blog", "给博客加 RSS 订阅", "等回复", "1 小时前"]);
+    has(1, &["✓  π blog", "RSS 初稿", "待读"]);
+    has(2, &["✓  ✻ shop", "把优惠券接口换成新版", "待读"]);
+    has(4, &["◐  ◎ api", "给订单列表接口补单元测试"]);
     assert!(
-        !lines[6].contains("待读") && !lines[6].contains("等回复"),
+        !rows[4].contains("待读") && !rows[4].contains("等回复"),
         "{}",
-        lines[6]
-    );
-    assert!(
-        lines[4].contains("✻ 把优惠券接口换成新版  shop"),
-        "{}",
-        lines[4]
-    );
-    assert!(
-        lines[6].contains("◎ 给订单列表接口补单元测试  api"),
-        "{}",
-        lines[6]
+        rows[4]
     );
     let bottom = lines[H as usize - 1];
     assert!(bottom.contains("s 待处理 3 · 在跑 3"), "{bottom}");

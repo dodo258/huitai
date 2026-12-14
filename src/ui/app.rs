@@ -45,7 +45,7 @@ pub use cli_upgrade::{CliReport, CliResult, CliUpgrade};
 /// 双击判定间隔。
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// 滚轮一格移动几行。
-const WHEEL_STEP: usize = 3;
+pub(super) const WHEEL_STEP: usize = 3;
 /// 设置页里可以改的项数（首选终端、回收站天数、开机自动打开、闲置收回、等你闪烁、自动切英文、备份对话、检查新版本、
 /// 回到会话台的键）。
 const SETTINGS_ITEMS: usize = 9;
@@ -57,6 +57,8 @@ pub const TERMINAL_CHOICES: [Option<&str>; 3] = [None, Some("ghostty"), Some("ka
 pub const CONTEXT_STALE: Duration = Duration::from_secs(10 * 60);
 /// 会话台看不到那边的进程，只能看文件。
 pub const ELSEWHERE_ACTIVE: Duration = Duration::from_secs(120);
+/// 被中断之后这么久之内不判「在别处接着做过」：守护进程刚没时 CLI 收到 SIGHUP 还会写最后几下、进程还没退干净。
+pub const RESUME_GRACE: Duration = Duration::from_secs(60);
 /// 顶栏「◆N 待处理」慢闪的半拍：亮 0.8 秒、暗 0.8 秒，1.6 秒一次。只在有没看过的新结果（✓ 刚做完）时闪。
 pub const BLINK_HALF: Duration = Duration::from_millis(800);
 /// 在会话台里选中一条「刚做完」的对话、看它的预览满这么久，就算看过了（方向键路过不算）。
@@ -93,7 +95,11 @@ pub enum Effect {
     ScanProjectsRoot(PathBuf),
     RestoreTabs,
     /// 被中断的对话全部在新标签页重开，并带一句「继续上次没做完的事……」。
-    ResumeInterrupted(Vec<Entry>),
+    /// `skipped`：正在别处用着、这次跳过的条数（底栏结果里说一句）。
+    ResumeInterrupted {
+        entries: Vec<Entry>,
+        skipped: usize,
+    },
     /// 把这条对话移出「被中断」（不重开）。
     Dismiss(SessionId),
     /// 开 / 关「开机自动打开会话台」。
@@ -372,6 +378,8 @@ pub struct Areas {
     pub path: Rect,
     /// 右键菜单各项所在的区域（第一项在最上面一行，一项一行）。
     pub menu: Rect,
+    /// 这一帧终端不到 [`crate::ui::view::ROOMY_HEIGHT`] 行：表头上下、组和组之间都不空行（见 [`App::roomy`]）。
+    pub short: bool,
 }
 
 pub struct App {
@@ -752,18 +760,41 @@ impl App {
     /// 别处在用：会话台没托管它，但本机有进程开着它（[`App::open_elsewhere`]），或会话文件 [`ELSEWHERE_ACTIVE`] 之内还写过。
     /// 最后一条消息的时间也算写过（文件不会比里面的消息旧）；会话台托管它时写的不算。
     pub fn elsewhere(&self, e: &Entry) -> bool {
-        let id = &e.session.id;
-        if self.state_of(id) != SessionState::Stopped
-            || self.attached.contains(id)
-            || self.aliased.contains(id)
+        !self.hosted_here(&e.session.id) && (self.open_elsewhere_now(e) || self.written_recently(e))
+    }
+
+    /// 被中断（`interrupted_at`）之后在别处接着做过：会话台没托管它，而且现在别处有进程开着它，
+    /// 或会话文件在被中断之后写过（会话台托管它时写的不算）。被中断后 [`RESUME_GRACE`] 之内一律不算：
+    /// 那会儿的写入多半是 CLI 收尾。不用 [`App::elsewhere`]：它的「2 分钟内写过」会把被中断前最后那次写入也算上。
+    pub fn resumed_elsewhere(
+        &self,
+        e: &Entry,
+        interrupted_at: SystemTime,
+        now: SystemTime,
+    ) -> bool {
+        if now
+            .duration_since(interrupted_at)
+            .map_or(true, |d| d < RESUME_GRACE)
+            || self.hosted_here(&e.session.id)
         {
             return false;
         }
-        // 开着它的 CLI 进程还在：在等工具、等你回复时文件可以几分钟不动，照样算在用。
-        // 进程参数里是厂商自己的 id，不带账号前缀。
+        self.open_elsewhere_now(e) || self.written_outside(e).is_some_and(|w| w > interrupted_at)
+    }
+
+    /// 会话台托管着它（在跑、有标签页接着，或可能托管在新建时的临时 id 下）。
+    fn hosted_here(&self, id: &SessionId) -> bool {
+        self.state_of(id) != SessionState::Stopped
+            || self.attached.contains(id)
+            || self.aliased.contains(id)
+    }
+
+    /// 本机有进程开着它：在等工具、等你回复时文件可以几分钟不动，照样算在用。
+    /// 进程参数里是厂商自己的 id，不带账号前缀。
+    fn open_elsewhere_now(&self, e: &Entry) -> bool {
+        let id = &e.session.id;
         self.open_elsewhere.contains(id)
             || self.open_elsewhere.contains(&SessionId::from(id.native()))
-            || self.written_recently(e)
     }
 
     /// 别处在跑：别处在用，而且会话文件 [`ELSEWHERE_ACTIVE`] 之内还在写（正干着活，界面上转圈）。
@@ -773,17 +804,24 @@ impl App {
 
     /// 会话文件 [`ELSEWHERE_ACTIVE`] 之内写过（会话台自己结束它之后写的才算）。
     fn written_recently(&self, e: &Entry) -> bool {
+        self.written_outside(e).is_some_and(|w| {
+            self.now
+                .duration_since(w)
+                .is_ok_and(|d| d < ELSEWHERE_ACTIVE)
+        })
+    }
+
+    /// 会话文件最后写的时间（最后一条消息的时间也算，文件不会比里面的消息旧）；会话台结束托管它之前写的返回 `None`。
+    fn written_outside(&self, e: &Entry) -> Option<SystemTime> {
         let id = &e.session.id;
         let written = self
             .written
             .get(id)
             .map_or(e.session.last_active, |w| (*w).max(e.session.last_active));
-        if self.ended.get(id).is_some_and(|t| written <= *t) {
-            return false;
-        }
-        self.now
-            .duration_since(written)
-            .is_ok_and(|d| d < ELSEWHERE_ACTIVE)
+        self.ended
+            .get(id)
+            .is_none_or(|t| written > *t)
+            .then_some(written)
     }
 
     /// 托管着的对话在 `at` 结束了（进程退出、守护进程不再列它）。认领到临时 id 下的那条跟着算结束。
@@ -971,14 +1009,28 @@ impl App {
             .collect()
     }
 
+    /// 这一帧够高、要留白（表头上下、组和组之间空行）。按上一次画的那一帧算，还没画过当作够高。
+    pub fn roomy(&self) -> bool {
+        !self.areas.short
+    }
+
     /// 分组列表第 `i` 行是组标题、上面要空一行：展开的组和前后的组之间空一行，一眼分出一组到哪儿为止。
-    /// 收起的组挨着收起的组不空，列表照样紧凑。
+    /// 收起的组挨着收起的组不空，列表照样紧凑；终端矮（不 [`App::roomy`]）时都不空。
+    /// 滚到的第一行（`offset`）不空：表头下面已经空了一行，再空就是两行白。
     pub fn gap_before(&self, i: usize) -> bool {
+        self.gap_above(i, self.list().offset)
+    }
+
+    /// 列表从第 `offset` 行画起时，第 `i` 行上面空不空一行（见 [`App::gap_before`]）。
+    pub fn gap_above(&self, i: usize, offset: usize) -> bool {
+        if !self.roomy() {
+            return false;
+        }
         let l = self.list();
         let Some(Row::Header(g)) = l.rows.get(i) else {
             return false;
         };
-        i > 0
+        i > offset
             && (matches!(l.rows[i - 1], Row::Item { .. })
                 || !self.folds.is_collapsed(&l.groups[*g].key))
     }

@@ -428,7 +428,7 @@ fn layout(
         if let Part::Message(m) = &parts[i] {
             l.messages += 1;
             let who = match m.role {
-                Role::User => sp("你", bold(t.muted)),
+                Role::User => sp("你", bold(t.title)),
                 Role::Assistant => sp(vendor.name(), bold(accent)),
             };
             let mut head = vec![who];

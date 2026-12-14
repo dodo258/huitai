@@ -53,13 +53,12 @@ pub(super) fn board(
             break;
         }
         let tag = Tag::VendorAndProject;
-        item(
+        let col = item(
             buf,
             line(y),
             app,
             e,
             tag,
-            0,
             i == selected,
             &table,
             c,
@@ -69,7 +68,9 @@ pub(super) fn board(
         if let Some(d) = app.doing(e) {
             y += 1;
             if y < area.height {
-                activity::doing_row(buf, line(y), app, e, &d, 0, i == selected, t, accent);
+                // 动态和标题对齐，同列表。
+                let nest = col.saturating_sub(4) as u16;
+                activity::doing_row(buf, line(y), app, e, &d, nest, i == selected, t, accent);
             }
         }
         y += 1;

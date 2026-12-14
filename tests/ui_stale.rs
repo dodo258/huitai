@@ -114,7 +114,10 @@ fn stale_projects_fold_under_their_own_section() {
     assert!(heads.contains(&project("/Users/demo/projects/resume")));
     assert!(heads.contains(&project("/Users/demo/projects/dotfiles")));
     let text = dump(&render(&mut app, W, H));
-    assert!(text.contains("▾ 很久没聊"), "{text}");
+    assert!(
+        text.contains("── 很久没聊  2 个项目 · 一个月以上 ─"),
+        "{text}"
+    );
     assert!(text.contains("resume"), "{text}");
 }
 
@@ -139,7 +142,7 @@ fn clicking_the_path_opens_finder() {
     let buf = render(&mut app, W, H);
     let text = dump(&buf);
     let bottom = text.lines().last().unwrap();
-    assert!(bottom.contains("路径：~/projects/shop"), "{bottom}");
+    assert!(bottom.ends_with(" · 路径：~/projects/shop"), "{bottom}");
     let r = app.areas.path;
     assert!(r.width > 0, "记下了路径的位置");
     let click = MouseEvent {

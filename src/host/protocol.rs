@@ -286,6 +286,10 @@ pub struct RunRecord {
     pub cwd: PathBuf,
     /// 进程启动时间（Unix 秒）。
     pub started_at: u64,
+    /// 什么时候认成被中断的（Unix 秒，守护进程启动时把它从 `running.json` 转进 `interrupted.json` 的那一刻）；
+    /// 0 是不知道（还在跑的、旧版写的）。会话台拿它判断之后有没有在别处接着做过。
+    #[serde(default)]
+    pub interrupted_at: u64,
 }
 
 /// 守护进程广播的状态事件，给状态灯和通知用。

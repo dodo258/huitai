@@ -6,6 +6,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use super::protocol::RunRecord;
 use crate::core::SessionId;
@@ -75,6 +76,8 @@ pub fn save(path: &Path, records: &Records) -> io::Result<()> {
 
 /// 守护进程启动时调用（必须已拿到锁）：上一个守护进程留在 `running.json` 里的条目并进「被中断」，
 /// 清空 `running.json`，返回全部被中断的对话。`running.json` 坏了就当它是空的（记日志），不挡守护进程启动。
+/// 新转进来的记下此刻为被中断时刻（`interrupted_at`）；旧版写的、没有这个时刻的，用 `interrupted.json`
+/// 的修改时间补上（读不到用此刻，偏晚、宁可少判「别处接着做过」），补过就存回去。
 pub fn take_over(dir: &Path) -> io::Result<Records> {
     let running = running_path(dir);
     let left = load(&running).unwrap_or_else(|e| {
@@ -86,12 +89,32 @@ pub fn take_over(dir: &Path) -> io::Result<Records> {
         eprintln!("huitai daemon: {e}，被中断列表从空开始");
         Records::new()
     });
-    if !left.is_empty() {
-        interrupted.extend(left);
+    let now = unix_secs(SystemTime::now());
+    let mut changed = false;
+    if interrupted.values().any(|r| r.interrupted_at == 0) {
+        let file_time = fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .map_or(now, unix_secs);
+        for r in interrupted.values_mut().filter(|r| r.interrupted_at == 0) {
+            r.interrupted_at = file_time;
+            changed = true;
+        }
+    }
+    for (id, mut r) in left {
+        r.interrupted_at = now;
+        interrupted.insert(id, r);
+        changed = true;
+    }
+    if changed {
         save(&path, &interrupted)?;
     }
     save(&running, &Records::new())?;
     Ok(interrupted)
+}
+
+fn unix_secs(t: SystemTime) -> u64 {
+    t.duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 fn with_path(e: io::Error, path: &Path) -> io::Error {
@@ -111,6 +134,7 @@ mod tests {
             project: "shop".to_owned(),
             cwd: PathBuf::from("/p/shop"),
             started_at: at,
+            interrupted_at: 0,
         }
     }
 
@@ -134,18 +158,54 @@ mod tests {
     #[test]
     fn take_over_moves_running_into_interrupted() {
         let d = TestDir::new("take");
-        save(
-            &interrupted_path(&d),
-            &records(&[rec("old", 1), rec("a", 1)]),
-        )
-        .unwrap();
+        let mut old = rec("old", 1);
+        old.interrupted_at = 3;
+        let mut stale_a = rec("a", 1);
+        stale_a.interrupted_at = 3;
+        save(&interrupted_path(&d), &records(&[old.clone(), stale_a])).unwrap();
         save(&running_path(&d), &records(&[rec("a", 5), rec("b", 6)])).unwrap();
+        let before = unix_secs(SystemTime::now());
         let got = take_over(&d).unwrap();
-        // 同一条以新的那次为准，旧的被中断条目保留。
-        assert_eq!(got, records(&[rec("old", 1), rec("a", 5), rec("b", 6)]));
+        // 同一条以新的那次为准，旧的被中断条目保留（连同它的被中断时刻）。
+        assert_eq!(
+            got.values()
+                .map(|r| (r.id.as_str(), r.started_at))
+                .collect::<Vec<_>>(),
+            [("a", 5), ("b", 6), ("old", 1)]
+        );
+        assert_eq!(got[&SessionId::from("old")], old);
+        // 新转进来的记下此刻为被中断时刻。
+        for id in ["a", "b"] {
+            assert!(got[&SessionId::from(id)].interrupted_at >= before, "{id}");
+        }
         assert_eq!(load(&interrupted_path(&d)).unwrap(), got);
         assert!(!running_path(&d).exists());
-        // 再启动一次（中间没有对话在跑）：不新增。
+        // 再启动一次（中间没有对话在跑）：不新增，时刻不变。
+        assert_eq!(take_over(&d).unwrap(), got);
+    }
+
+    /// 旧版写的被中断记录没有 `interrupted_at`：照读，用文件修改时间补上并存回去。
+    #[test]
+    fn old_records_get_the_file_time_as_interrupted_at() {
+        let d = TestDir::new("old-int");
+        let p = interrupted_path(&d);
+        fs::write(
+            &p,
+            r#"[{"id":"a","vendor":"claude","project":"shop","cwd":"/p/shop","started_at":7}]"#,
+        )
+        .unwrap();
+        let file_time = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        fs::File::options()
+            .write(true)
+            .open(&p)
+            .unwrap()
+            .set_modified(file_time)
+            .unwrap();
+        assert_eq!(load(&p).unwrap()[&SessionId::from("a")].interrupted_at, 0);
+        let got = take_over(&d).unwrap();
+        assert_eq!(got[&SessionId::from("a")].interrupted_at, 1_700_000_000);
+        // 写回了文件：下次启动不再按（已经变了的）修改时间重算。
+        assert_eq!(load(&p).unwrap(), got);
         assert_eq!(take_over(&d).unwrap(), got);
     }
 

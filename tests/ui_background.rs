@@ -93,17 +93,21 @@ fn automatic_sessions_are_hidden_and_counted_per_group() {
     let text = screen(&mut app, 120);
     assert!(
         text.lines()
-            .any(|l| l.contains("▾ shop") && l.contains("◐ 1")),
+            .any(|l| l.contains("── 1  shop") && l.contains(" 3 条 · 后台 2 ◐ 1 ──")),
         "{text}"
     );
     assert!(
         text.lines()
-            .any(|l| l.contains("blog") && !l.contains("后台")),
+            .any(|l| l.contains("── 2  blog") && l.contains(" 2 条 · 后台 1 ──")),
         "{text}"
     );
     assert!(!text.contains("每天备份检查") && !text.contains("ops"));
-    // 底栏左侧常驻「后台 M 在跑」（c-auto-1 一分钟前还在写）。
-    assert!(text.lines().last().unwrap().starts_with(" ◐ 后台 1 在跑"));
+    // 底栏右边常驻「后台 M 在跑」（c-auto-1 一分钟前还在写），后面是「路径：」和选中项的目录。
+    let last = text.lines().last().unwrap();
+    assert!(
+        last.ends_with("◐ 后台 1 在跑 · 路径：~/projects/shop"),
+        "{last}"
+    );
     assert_eq!(app.background_running(), 1);
 }
 
@@ -342,23 +346,25 @@ fn collapsed_header_shows_count_time_and_status() {
             .unwrap_or_else(|| panic!("没有 {needle}：\n{text}"))
             .to_owned()
     };
-    // 表头写着各列是什么。
-    let head = text.lines().nth(1).unwrap();
-    for c in ["项目", "状态", "后台", "对话", "最近"] {
+    // 表头只有三列。
+    let head = text.lines().nth(2).unwrap();
+    for c in ["项目", "状态", "最近"] {
         assert!(head.contains(c), "{head}");
     }
-    // blog 收起：条数、最近时间；里面有一条等你回复（◆）；后台都没在跑，后台列空着。
-    let blog = line("▸ blog");
+    assert!(!head.contains("后台") && !head.contains("对话"), "{head}");
+    // blog 收起：条数、后台数写在名字后面，里面有一条等你回复（◆），时间靠右；后台没在跑不转圈。
+    let blog = line("▸ blog  2 条 · 后台 1 ");
     assert!(
-        blog.contains("◆           2   1 小时前"),
-        "后台都没在跑：不占地方\n{blog}"
+        blog.contains("◆        1 小时前") && !blog.contains('◐'),
+        "{blog}"
     );
     // agentq 工作树里有一条在跑：状态列转圈和个数。
-    assert!(line("▸ agentq 工作树").contains("◐ 1           1  40 分钟前"));
-    // 展开着的 shop 只写条数（第一条就写着时间）。窄屏没有预览区，行尾就是组标题的右边。
+    let agentq = line("▸ agentq 工作树  1 条 ");
+    assert!(agentq.contains("◐ 1     40 分钟前"), "{agentq}");
+    // 展开着的 shop 画成刻度线，尾巴写条数。窄屏没有预览区，行尾就是组标题的右边。
     let narrow = screen(&mut app, 70);
-    let shop = narrow.lines().find(|l| l.contains("▾ shop")).unwrap();
-    assert!(shop.ends_with(" 3"), "{shop}");
+    let shop = narrow.lines().find(|l| l.contains("── 1  shop")).unwrap();
+    assert!(shop.ends_with(" 3 条 · 后台 2 ◐ 1 ──"), "{shop}");
 
     // 状态灯颜色：在跑绿、等你黄。
     let buf = render(&mut app, 120, 30);
@@ -373,55 +379,48 @@ fn collapsed_header_shows_count_time_and_status() {
     );
 }
 
-/// 每个表头下面都有对应的内容，列靠右对齐：内容的右边和表头字的右边在同一列。
-/// 对话的状态灯就在「状态」列里；窄了省掉的列，表头和各行一起省，状态列一直在。
+/// 表头下面的列对得齐：时间右边和「最近」右边在同一列，状态短词左边和「状态」左边在同一列。
+/// 对话的状态灯固定在第 5 格；窄屏不写状态列。
 #[test]
 fn every_column_header_has_content_under_it() {
     let mut app = demo_app(Vendor::Claude);
     let w = huitai::ui::text::width;
-    // 这一行里每个非空白字符的右边落在第几列。
-    let ends = |l: &str| -> Vec<usize> {
-        l.char_indices()
-            .filter(|(_, c)| !c.is_whitespace())
-            .map(|(i, c)| w(&l[..i + c.len_utf8()]))
-            .collect()
-    };
-    for width in [120, 70, 44, 36] {
+    for width in [120, 80, 70, 44, 36] {
         let text = screen(&mut app, width);
-        let lines: Vec<&str> = text.lines().collect();
-        let head = lines[1];
-        assert!(head.contains("状态"), "状态列一直在（宽 {width}）\n{text}");
-        let mut shown = 0;
-        for label in ["状态", "后台", "对话", "最近"] {
-            let Some(at) = head.find(label) else { continue };
-            shown += 1;
-            let end = w(&head[..at + label.len()]);
-            assert!(
-                lines[2..].iter().any(|l| ends(l).contains(&end)),
-                "表头「{label}」下面空着（宽 {width}）\n{text}"
-            );
-        }
-        // 对话行的状态灯在状态列里、不在标题前面。
+        // 只看列表那一栏（宽屏右边还有预览）。
+        let list_w = usize::from(app.areas.list.width);
+        let lines: Vec<String> = text
+            .lines()
+            .map(|l| {
+                let mut used = 0;
+                l.chars()
+                    .take_while(|c| {
+                        used += w(&c.to_string());
+                        used <= list_w
+                    })
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect();
+        let head = &lines[2];
+        assert!(head.ends_with("最近"), "宽 {width}\n{text}");
+        assert!(w(head) == list_w - 1, "最右留一格（宽 {width}）：{head}");
+        assert_eq!(head.contains("状态"), width >= 80, "宽 {width}\n{text}");
+        let blog = lines.iter().find(|l| l.contains("▸ blog")).unwrap();
+        assert_eq!(w(blog), w(head), "时间靠右对齐（宽 {width}）\n{text}");
+        // 选中的那条对话。
         let row = lines
             .iter()
-            // 选中的那条对话（宽屏比组名多缩两格，窄屏不缩）。
-            .find(|l| l.starts_with('▎') && l.contains("购物车"))
+            .find(|l| l.starts_with('▌') && l.contains("购物车"))
             .unwrap_or_else(|| panic!("宽 {width}\n{text}"));
-        let status_end = w(&head[..head.find("状态").unwrap() + "状态".len()]);
-        let light = row.find('◐').unwrap();
-        assert_eq!(
-            w(&row[..light + '◐'.len_utf8()]),
-            status_end,
-            "\n{head}\n{row}"
-        );
-        assert!(!row[..row.find("购物车").unwrap()].contains('◐'), "{row}");
-        // 省掉的列，各行也不画：展开的 shop 组标题右边只剩状态列（空着）时，不再写条数。
-        if !head.contains("对话") {
-            let shop = lines.iter().find(|l| l.contains("▾ shop")).unwrap();
-            assert!(!shop.trim_end().ends_with(" 3"), "宽 {width}：{shop}");
-        }
-        if width == 36 {
-            assert!(shown < 4, "窄的时候要省列\n{text}");
+        assert_eq!(w(row), w(head), "时间靠右对齐（宽 {width}）\n{text}");
+        assert_eq!(w(&row[..row.find('◐').unwrap()]), 5, "{row}");
+        if width >= 80 {
+            let at = w(&head[..head.find("状态").unwrap()]);
+            assert_eq!(w(&row[..row.find("在跑").unwrap()]), at, "\n{head}\n{row}");
+        } else {
+            assert!(!row.contains("在跑"), "{row}");
         }
     }
 }
@@ -432,31 +431,27 @@ fn background_running_in_a_collapsed_group_is_mentioned() {
     app.key(key(KeyCode::Left)); // 收起 shop
     let text = screen(&mut app, 120);
     let shop = text.lines().find(|l| l.contains("▸ shop")).unwrap();
-    // 后台列：转圈加在跑几条，对着表头的「后台」。
-    let head = text.lines().nth(1).unwrap();
-    // 列靠右对齐：内容的右边和表头字的右边在同一列。
-    let end = |l: &str, s: &str| huitai::ui::text::width(&l[..l.rfind(s).unwrap() + s.len()]);
-    assert!(shop.contains("◐ 1"), "{shop}");
-    assert_eq!(end(shop, "◐ 1"), end(head, "后台"), "\n{head}\n{shop}");
-    // 窄的时候换短写法，不截半句。
+    // 名字后面：条数、后台数、在跑的后台转圈加个数。
+    assert!(shop.contains("▸ shop  3 条 · 后台 2 ◐ 1 "), "{shop}");
+    // 窄的时候不截半句。
     let text = screen(&mut app, 50);
     let shop = text.lines().find(|l| l.contains("▸ shop")).unwrap();
-    assert!(!shop.contains('…'), "{shop}");
+    assert!(
+        shop.contains("3 条 · 后台 2 ◐ 1") && !shop.contains('…'),
+        "{shop}"
+    );
 }
 
 #[test]
 fn top_bar_labels_quota_and_drops_label_when_narrow() {
     let mut app = demo_app(Vendor::Claude);
     let top = |app: &mut App, w| screen(app, w).lines().next().unwrap().to_owned();
-    assert!(top(&mut app, 130).contains("额度  5 小时 ━"));
-    // 窄一点进度条先让给别家短名，「额度」两字和百分比还在。
-    assert!(top(&mut app, 120).contains("额度 5 小时 23%"));
-    // 有某个宽度放得下额度条、放不下「额度」两字（两字最后才省，顺序见 tests/ui_seal.rs）。
-    let dropped = (40..120).any(|w| {
-        let t = top(&mut app, w);
-        t.contains('━') && !t.contains("额度")
-    });
-    assert!(dropped);
+    assert!(top(&mut app, 130).contains("5h ▮▮╍╍╍╍╍╍╍╍ 23%"));
+    // 窄一点刻度条先让给别家短名，窗口名和百分比还在。
+    assert!(top(&mut app, 90).ends_with("5h 23%"));
+    // 窄屏只留百分比，不写窗口名。
+    let t = top(&mut app, 60);
+    assert!(t.ends_with(" 23%") && !t.contains("5h"), "{t}");
 }
 
 #[test]
@@ -482,7 +477,7 @@ fn bottom_bar_shows_selected_project_path() {
     }
     app.set_entries(Vendor::Claude, entries);
     select_id(&mut app, "c-shop-1");
-    let l = last(&mut app, 70);
+    let l = last(&mut app, 90);
     assert!(l.contains('…') && l.ends_with("shop"), "{l}");
     // 没有选中项目（置顶组标题）时不显示路径，也不再显示总条数。
     app.key(key(KeyCode::Home));

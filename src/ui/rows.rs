@@ -194,7 +194,7 @@ pub fn groups(
     let mut out = Vec::new();
     if !stopped.is_empty() {
         out.push(Group {
-            hint: Some("R 全部接着做".to_owned()),
+            hint: Some("⇧R 全部接着做".to_owned()),
             ..group(GroupKey::Interrupted, "被中断", stopped.into())
         });
     }

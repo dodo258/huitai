@@ -979,6 +979,7 @@ impl Shared {
             project: spec.project.clone(),
             cwd: spec.cwd.clone(),
             started_at,
+            interrupted_at: 0,
         };
         let mut running = lock(&self.running);
         running.insert(spec.id.clone(), record);

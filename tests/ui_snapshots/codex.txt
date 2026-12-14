@@ -1,10 +1,10 @@
-  会话台  ◐3 在跑  ◆3 待处理   Claude │ ◎ Codex │ pi │ Hermes │ Kimi │ Gemini │ OpenCode │ Antigravity     额度 7 天 9%
-    项目                                              状态  对话      最近    项目概览
-1 ▸ api                                                ◐ 1     2  8 分钟前
-2 ▸ ledger-cli                                                 1      昨天    api
-                                                                              ~/projects/api
-                                                                              2 条对话 · 最近 8 分钟前
+ 会话台 Claude  ◎ Codex  pi Hermes Kimi Gemini OpenCode Antigravity   ◆3 待处理    7d ▮╍╍╍╍╍╍╍╍╍ 9%  rollout · 2 分钟前
 
+    项目                                                  状态        最近    项目概览
+
+▌1  ▸ api  2 条                                           ◐ 1     8 分钟前    api
+ 2  ▸ ledger-cli  1 条                                                昨天    ~/projects/api
+                                                                              2 条对话 · 最近 8 分钟前
 
 
 
@@ -27,4 +27,4 @@
                                                                               e  改项目显示名
                                                                               a  整组归档
 
- ⏎ 进入   n 新对话   m 新项目   e 改名   ? 全部按键                                                路径：~/projects/api
+ ⏎ 进入    n 新对话    m 新项目    e 改名    ? 全部按键                                            路径：~/projects/api

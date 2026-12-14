@@ -103,9 +103,12 @@ fn file_written_within_two_minutes_is_elsewhere_with_fake_clock() {
     scan_writes(&mut app);
     assert!(app.elsewhere(&e));
     let text = screen(&mut app);
-    // 文件还在写：预览标题行写「别处在跑」，元信息行不再重复状态灯。
-    assert!(text.lines().nth(1).unwrap().ends_with("别处在跑"), "{text}");
-    assert!(!text.contains("◐ 别处在跑"), "{text}");
+    // 文件还在写：预览的状态行（标题、路径下面那行）写「◐ 别处在跑」，只写这一处。
+    assert!(
+        text.lines().nth(4).unwrap().ends_with("◐ 别处在跑"),
+        "{text}"
+    );
+    assert_eq!(text.matches("别处在跑").count(), 1, "{text}");
     assert!(!text.contains("已停"), "{text}");
 
     // 假时钟往前走 2 分钟：文件已经 2 分 30 秒没写了，回到已停。

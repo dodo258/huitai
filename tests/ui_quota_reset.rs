@@ -54,16 +54,21 @@ fn top_bar_shows_countdown_next_to_each_window() {
     assert!(line.contains("23% · 1 小时 20 分后重置"), "{line}");
     assert!(line.contains("41% · 3 天 5 小时后重置"), "{line}");
     assert!(line.contains("状态栏 · 2 分钟前"), "{line}");
-    assert_snapshot("quota-reset-top", &line);
+    assert!(
+        line.ends_with(
+            "5h ▮▮╍╍╍╍╍╍╍╍ 23% · 1 小时 20 分后重置   7d ▮▮▮▮╍╍╍╍╍╍ 41% · 3 天 5 小时后重置  状态栏 · 2 分钟前"
+        ),
+        "{line}"
+    );
 }
 
 #[test]
 fn no_reset_time_means_no_countdown() {
     let mut app = claude_with(None, None);
     let line = top(&mut app, 180);
-    assert!(line.contains("5 小时 ") && line.contains("23%"), "{line}");
+    assert!(line.contains("5h ▮▮╍╍╍╍╍╍╍╍ 23%"), "{line}");
     assert!(!line.contains("重置"), "{line}");
-    assert_snapshot("quota-reset-none", &line);
+    assert!(line.contains("7d ▮▮▮▮╍╍╍╍╍╍ 41%  状态栏"), "{line}");
 }
 
 #[test]
@@ -83,21 +88,21 @@ fn expired_reading_shows_no_countdown() {
 #[test]
 fn narrow_top_bar_drops_countdown_after_second_window() {
     let mut app = claude_with(later(80 * 60), later(3 * 86_400));
-    // 逐列收窄，记下每种写法第一次出现的宽度：来源先走，再是第二个窗口，再是倒计时，最后「额度」两字。
+    // 逐列收窄，记下每种写法第一次出现的宽度：来源先走，再是第二个窗口，再是倒计时，最后窗口名（`5h`）。
     let mut seen = Vec::new();
     for w in (40..=260).rev() {
         let line = top(&mut app, w);
         let form = (
             line.contains("分钟前"),
-            line.contains("7 天"),
+            line.contains("7d"),
             line.contains("重置"),
-            line.contains("额度"),
+            line.contains("5h"),
         );
         if seen.last() != Some(&form) {
             seen.push(form);
         }
     }
-    // （来源, 第二个窗口, 倒计时, 「额度」）按收窄顺序出现。
+    // （来源, 第二个窗口, 倒计时, 窗口名）按收窄顺序出现。
     let at = |f| {
         seen.iter()
             .position(|&s| s == f)

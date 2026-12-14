@@ -181,7 +181,7 @@ pub(super) fn menu(
                 ..r
             },
             vec![sp(item.label, style)],
-            vec![sp(item.keys, bold(t.muted))],
+            vec![sp(item.keys, bold(accent))],
         );
     }
     rows
@@ -216,9 +216,12 @@ pub(super) fn help(buf: &mut Buffer, area: Rect, t: &Theme, accent: Color) {
             width: col_w,
             height: inner.height.saturating_sub(2),
         };
+        // 左列的线留两格空，和右列不连成一根。
+        let rule_w = col_w.saturating_sub(if ci == 0 { 2 } else { 0 });
         let mut lines = Vec::new();
         for (name, keys) in secs {
-            lines.push(Line::from(sp(*name, bold(t.muted))));
+            let name = vec![sp(*name, bold(t.title))];
+            lines.push(heading_rule(rule_w, name, t.rule(accent)));
             for k in *keys {
                 let pad = 8usize.saturating_sub(width(k.keys));
                 lines.push(Line::from(vec![
@@ -350,14 +353,15 @@ pub(super) fn settings(
         };
         select_bg(buf, full, selected, t, accent);
         let vstyle = if selected { bold(t.title) } else { fg(t.text) };
+        let arrow = if selected { bold(accent) } else { fg(t.faint) };
         row(
             buf,
             r,
             vec![
                 sp(format!("{name:<8}"), fg(t.muted)),
-                sp("‹ ", fg(t.faint)),
+                sp("‹ ", arrow),
                 sp(value.clone(), vstyle),
-                sp(" ›", fg(t.faint)),
+                sp(" ›", arrow),
             ],
             vec![],
         );
@@ -428,8 +432,11 @@ pub(super) fn cli_failures(buf: &mut Buffer, area: Rect, app: &App, scroll: usiz
         if !lines.is_empty() {
             lines.push(Line::default());
         }
-        lines.push(Line::from(sp(r.vendor.name(), bold(t.accent(r.vendor)))));
-        for l in wrap(&r.text, width_of(area.width.saturating_sub(2))) {
+        let w = width_of(area.width.saturating_sub(2));
+        let accent = t.accent(r.vendor);
+        let name = vec![sp(r.vendor.name(), bold(accent))];
+        lines.push(heading_rule(w as u16, name, t.rule(accent)));
+        for l in wrap(&r.text, w) {
             lines.push(Line::from(sp(l, fg(t.text))));
         }
     }

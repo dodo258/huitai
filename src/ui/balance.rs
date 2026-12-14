@@ -15,13 +15,14 @@ use super::app::App;
 use super::text::{ago, truncate, width};
 use super::theme::Theme;
 use super::view::{
-    QUOTA_ALERT, QUOTA_WARN, QuotaCut, between_bars, bold, centered, fg, fill, reset_note, row, sp,
-    tokens,
+    QUOTA_ALERT, QUOTA_WARN, QuotaCut, between_bars, bold, centered, fg, fill, heading_rule,
+    reset_note, row, sp, tokens,
 };
 use crate::core::{Account, QuotaValue, QuotaWindow, SessionState, Vendor};
 use crate::quota::{self, Balance, BalanceRow, BalanceValue, Money, OriginAccount};
 
-/// 一行里的一段：文字，重置倒计时（放不下时最先让出来），或一条 LineGauge（前面带窗口名）。
+/// 一行里的一段：文字，重置倒计时（放不下时最先让出来），或一条 LineGauge（前面带窗口名，
+/// `color` 是填满部分、`track` 是没填满部分的颜色）。
 enum Cell {
     Text(Span<'static>),
     Reset(Span<'static>),
@@ -29,11 +30,14 @@ enum Cell {
         label: String,
         ratio: f64,
         color: Color,
+        track: Color,
     },
 }
 
-/// LineGauge 的进度条画多宽（不含前面的窗口名）。
+/// 刻度条画多宽（不含前面的窗口名），填满和没填满的格子。
 const BAR: u16 = 10;
+const FILLED: &str = "▮";
+const UNFILLED: &str = "╍";
 
 impl Cell {
     fn width(&self) -> u16 {
@@ -44,14 +48,22 @@ impl Cell {
     }
 }
 
-/// 面板的一行：左边几段，右边一段暗字（来源、非公开接口提示）。
-struct PanelLine {
-    cells: Vec<Cell>,
-    right: Option<Span<'static>>,
+/// 面板的一行。
+enum PanelLine {
+    /// 左边几段，右边一段暗字（来源、非公开接口提示）。
+    Row {
+        cells: Vec<Cell>,
+        right: Option<Span<'static>>,
+    },
+    /// 分组标题：刻度线，`line` 是线的颜色。
+    Heading {
+        name: Vec<Span<'static>>,
+        line: Color,
+    },
 }
 
 fn text(s: Span<'static>) -> PanelLine {
-    PanelLine {
+    PanelLine::Row {
         cells: vec![Cell::Text(s)],
         right: None,
     }
@@ -83,6 +95,7 @@ fn window_cells(
             label: w.label.clone(),
             ratio: used / 100.0,
             color: level(t, used, accent),
+            track: t.rule(accent),
         });
         out.push(Cell::Text(sp(
             format!(" {used:.0}%"),
@@ -137,6 +150,7 @@ fn value_cells(v: &BalanceValue, t: &Theme, accent: Color, now: Option<SystemTim
                             label: "限额".to_owned(),
                             ratio: p.ratio(),
                             color: level(t, pct, accent),
+                            track: t.rule(accent),
                         },
                         Cell::Text(sp(format!(" 剩 {c}{left:.2}"), fg(level(t, pct, t.text)))),
                         Cell::Text(sp(format!(" / {c}{l:.2}"), fg(t.muted))),
@@ -165,7 +179,7 @@ fn provider_line(r: &BalanceRow, now: SystemTime, t: &Theme, accent: Color) -> P
     } else {
         r.origins[0].place.clone()
     };
-    PanelLine {
+    PanelLine::Row {
         cells,
         right: Some(sp(right, fg(t.faint))),
     }
@@ -190,15 +204,15 @@ fn panel_lines(app: &App, t: &Theme) -> Vec<PanelLine> {
         if !out.is_empty() {
             out.push(text(sp("", Style::default())));
         }
-        out.push(PanelLine {
-            cells: vec![
-                Cell::Text(sp(
+        out.push(PanelLine::Heading {
+            name: vec![
+                sp(
                     format!("{} {}", a.vendor.mark(), a.vendor.name()),
                     bold(accent),
-                )),
-                Cell::Text(sp(format!(" · {}", a.name), fg(t.muted))),
+                ),
+                sp(format!(" · {}", a.name), fg(t.muted)),
             ],
-            right: None,
+            line: t.rule(accent),
         });
         if has_quota {
             let mut cells = vec![Cell::Text(sp(name_col("额度"), fg(t.muted)))];
@@ -221,7 +235,7 @@ fn panel_lines(app: &App, t: &Theme) -> Vec<PanelLine> {
                 ],
                 Some(QuotaValue::Windows(ws)) => window_cells(ws, t, accent, Some(app.now)),
             });
-            out.push(PanelLine { cells, right });
+            out.push(PanelLine::Row { cells, right });
         }
         out.extend(
             mine.into_iter()
@@ -236,10 +250,15 @@ fn panel_lines(app: &App, t: &Theme) -> Vec<PanelLine> {
         if !out.is_empty() {
             out.push(text(sp("", Style::default())));
         }
-        out.push(text(sp("环境变量", bold(t.muted))));
+        // 不属于哪一家：线和刻度条跟着当前厂商。
+        let accent = t.accent(app.vendor);
+        out.push(PanelLine::Heading {
+            name: vec![sp("环境变量", bold(t.title))],
+            line: t.rule(accent),
+        });
         out.extend(
             env.into_iter()
-                .map(|r| provider_line(r, app.now, t, t.title)),
+                .map(|r| provider_line(r, app.now, t, accent)),
         );
     }
     match report {
@@ -284,28 +303,33 @@ fn name_col(name: &str) -> String {
 /// 名字列宽：最长的「Moonshot 国际」13 格，再空两格。
 const NAME_W: usize = 15;
 
-fn draw_line(buf: &mut Buffer, area: Rect, mut line: PanelLine, t: &Theme) {
+fn draw_line(buf: &mut Buffer, area: Rect, line: PanelLine, t: &Theme) {
+    let (mut cells, right) = match line {
+        PanelLine::Row { cells, right } => (cells, right),
+        PanelLine::Heading { name, line } => {
+            heading_rule(area.width, name, line).render(area, buf);
+            return;
+        }
+    };
     let cells_w = |cells: &[Cell]| cells.iter().map(Cell::width).sum::<u16>();
     // 放不下时先从后往前去掉重置倒计时，保住右边的暗字（「非公开接口，可能失效」、来源）；
     // 倒计时都去掉了还放不下，右边的暗字才不放，先保住读数。
-    if let Some(right_w) = line.right.as_ref().map(|s| width(&s.content) as u16) {
-        while cells_w(&line.cells) + 2 + right_w > area.width {
-            let Some(i) = line.cells.iter().rposition(|c| matches!(c, Cell::Reset(_))) else {
+    if let Some(right_w) = right.as_ref().map(|s| width(&s.content) as u16) {
+        while cells_w(&cells) + 2 + right_w > area.width {
+            let Some(i) = cells.iter().rposition(|c| matches!(c, Cell::Reset(_))) else {
                 break;
             };
-            line.cells.remove(i);
+            cells.remove(i);
         }
     }
-    let left_w = cells_w(&line.cells);
-    let right = line
-        .right
-        .filter(|s| left_w + 2 + width(&s.content) as u16 <= area.width);
+    let left_w = cells_w(&cells);
+    let right = right.filter(|s| left_w + 2 + width(&s.content) as u16 <= area.width);
     let right_w = right.as_ref().map_or(0, |s| width(&s.content) as u16);
     let mut x = area.x;
     let limit = area
         .right()
         .saturating_sub(if right_w > 0 { right_w + 2 } else { 0 });
-    for cell in line.cells {
+    for cell in cells {
         let w = cell.width();
         if x >= limit {
             break;
@@ -320,6 +344,7 @@ fn draw_line(buf: &mut Buffer, area: Rect, mut line: PanelLine, t: &Theme) {
                 label,
                 ratio,
                 color,
+                track,
             } => {
                 let r = Rect {
                     x,
@@ -329,10 +354,10 @@ fn draw_line(buf: &mut Buffer, area: Rect, mut line: PanelLine, t: &Theme) {
                 LineGauge::default()
                     .ratio(ratio.clamp(0.0, 1.0))
                     .label(Line::from(sp(label, fg(t.muted))))
-                    .filled_symbol("━")
-                    .unfilled_symbol("━")
+                    .filled_symbol(FILLED)
+                    .unfilled_symbol(UNFILLED)
                     .filled_style(fg(color))
-                    .unfilled_style(fg(t.select))
+                    .unfilled_style(fg(track))
                     .render(r, buf);
             }
         }
@@ -443,23 +468,44 @@ pub fn top_spans(
 ) -> Vec<Span<'static>> {
     let mut out: Vec<Span<'static>> = Vec::new();
     let reset_now = cut.reset.then_some(now);
-    for c in value_cells(&b.value, t, t.accent(vendor), reset_now) {
+    // 和 Claude、Codex 的额度一样：`second` 关了只留第一个窗口。
+    let first;
+    let value = match &b.value {
+        BalanceValue::Windows(ws) if !cut.second && ws.len() > 1 => {
+            first = BalanceValue::Windows(ws[..1].to_vec());
+            &first
+        }
+        v => v,
+    };
+    for c in value_cells(value, t, t.accent(vendor), reset_now) {
         match c {
-            Cell::Text(s) | Cell::Reset(s) => out.push(s),
-            // 顶栏只有一行窄地方，进度条用字符画（和额度一样 8 格）。
+            // 窗口名和刻度条都不留时，百分比是打头的一段，去掉它前面的空格。
+            Cell::Text(mut s) | Cell::Reset(mut s) => {
+                if out.is_empty() {
+                    s.content = s.content.trim_start().to_owned().into();
+                }
+                out.push(s);
+            }
+            // 顶栏只有一行，刻度条用字符画。
             Cell::Gauge {
                 label,
                 ratio,
                 color,
+                track,
             } => {
                 if !cut.bar {
-                    out.push(sp(label, fg(t.muted)));
+                    if cut.label {
+                        out.push(sp(label, fg(t.muted)));
+                    }
                     continue;
                 }
-                let filled = (ratio * 8.0).round() as usize;
-                out.push(sp(format!("{label} "), fg(t.muted)));
-                out.push(sp("━".repeat(filled), fg(color)));
-                out.push(sp("━".repeat(8 - filled.min(8)), fg(t.select)));
+                let cells = usize::from(BAR);
+                let filled = ((ratio * f64::from(BAR)).round() as usize).min(cells);
+                if cut.label {
+                    out.push(sp(format!("{label} "), fg(t.muted)));
+                }
+                out.push(sp(FILLED.repeat(filled), fg(color)));
+                out.push(sp(UNFILLED.repeat(cells - filled), fg(track)));
             }
         }
     }

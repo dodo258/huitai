@@ -2,6 +2,7 @@
 
 use super::list::key_hints;
 use super::*;
+use crate::ui::keys::KeyHelp;
 
 pub(super) fn bottom_bar(buf: &mut Buffer, area: Rect, app: &mut App, t: &Theme, accent: Color) {
     fill(buf, area, t.bar);
@@ -139,52 +140,156 @@ pub(super) fn bottom_bar(buf: &mut Buffer, area: Rect, app: &mut App, t: &Theme,
         row(buf, inner, left, right);
         return;
     }
-    let mut left = Vec::new();
+    if area.width < MIN_SPLIT_WIDTH {
+        // 窄屏（手机 SSH）只留 4 个键；有提示语时照样放右边。
+        let left = key_spans(&narrow_keys(app.selected_kind()), 4, t, accent);
+        let right = app.status.iter().map(|s| sp(s.clone(), fg(t.text)));
+        row(buf, inner, left, right.collect());
+        return;
+    }
+    list_bar(buf, inner, app, t, accent);
+}
+
+/// 窄屏的 4 个键：⏎ 的叫法跟着选中项走；列表空着时换成能新建的那几个。
+fn narrow_keys(sel: keys::Selected) -> Vec<KeyHelp> {
+    let help = |keys, label| KeyHelp { keys, label };
+    let mut all = keys::bar(sel);
+    if sel == keys::Selected::Nothing {
+        all.truncate(3);
+    } else {
+        all.truncate(1);
+        all.extend([help("v", "全文"), help("/", "搜索")]);
+    }
+    all.push(help("?", "更多"));
+    all
+}
+
+/// 按键字用这家的强调色（能按的东西一个颜色），说明用次要色，键和键之间空 `gap` 格。
+fn key_spans(keys: &[KeyHelp], gap: usize, t: &Theme, accent: Color) -> Vec<Span<'static>> {
+    let mut out = Vec::new();
+    for (i, k) in keys.iter().enumerate() {
+        if i > 0 {
+            out.push(sp(" ".repeat(gap), Style::default()));
+        }
+        out.push(sp(k.keys, bold(accent)));
+        out.push(sp(format!(" {}", k.label), fg(t.muted)));
+    }
+    out
+}
+
+/// 维护说明（不用马上处理的），全写和短写；后台是旧版比有新版要紧，两条只放一条。
+fn maintenance_note(app: &App) -> Option<[String; 2]> {
+    let old = app.old_host.as_ref().map(HashSet::len).filter(|&n| n > 0);
+    if let Some(n) = old {
+        let full = format!("后台是旧版，{n} 条对话结束后自动换新");
+        return Some([full, "后台是旧版".to_owned()]);
+    }
+    let v = app.new_version.as_ref();
+    v.filter(|_| app.config.check_updates)
+        .map(|v| [format!("有新版 {v} · ai update"), format!("有新版 {v}")])
+}
+
+/// 往右边接一段（前面自动加间隔），返回它从第几格起、多宽。
+fn push(right: &mut Vec<Span<'static>>, s: Span<'static>, t: &Theme) -> (usize, usize) {
+    if !right.is_empty() {
+        right.push(sp(SEP, fg(t.faint)));
+    }
+    let at = line_width(right);
+    let w = width(&s.content);
+    right.push(s);
+    (at, w)
+}
+
+/// 路径挤不下时最少留几格。
+const MIN_PATH: usize = 16;
+/// 路径前面的字：说明这是选中项的目录，不是会话台自己在哪。
+const PATH_LABEL: &str = "路径：";
+/// 右边几段之间。
+const SEP: &str = " · ";
+
+/// 列表页的底栏：左边常用键；右边「后台 N 在跑」、维护说明、选中项的路径。
+fn list_bar(buf: &mut Buffer, inner: Rect, app: &mut App, t: &Theme, accent: Color) {
+    let total = usize::from(inner.width);
     // 常驻的「后台 M 在跑」，单击等同 b。
     let running = app.background_running();
-    if running > 0 {
-        // 只给圆点上状态色，字用次要色：后台对话不是要你处理的事，不和自己的「在跑」抢眼。
-        let label = format!("后台 {running} 在跑");
-        app.areas.background = Rect {
-            width: (width(&label) as u16 + 2).min(inner.width),
-            ..inner
-        };
-        left.push(sp(
-            format!("{} ", SPIN_MARK),
-            fg(t.state(SessionState::Running)),
-        ));
-        left.push(sp(label, fg(t.muted)));
-        left.push(sp("   ", fg(t.faint)));
-    }
-    // 按键用这家的强调色：能按的东西一个颜色。
-    for k in keys::bar(app.selected_kind()) {
-        left.push(sp(k.keys, bold(accent)));
-        left.push(sp(format!(" {}   ", k.label), fg(t.muted)));
-    }
-    let right = match &app.status {
-        Some(s) => vec![sp(s.clone(), fg(t.text))],
-        // 选中的对话或项目组所在的目录，和左边隔两格；放不下截掉中间，最少留 16 格（左边的按键让位）。
-        // 单击在访达里打开。
-        None => app.selected_dir().map_or_else(Vec::new, |dir| {
-            const LABEL: &str = "路径：";
-            let room = usize::from(inner.width)
-                .saturating_sub(line_width(&left) + 2 + width(LABEL))
-                .max(16);
-            let path = truncate_middle(&tilde(&dir, &app.home), room);
-            vec![
-                sp(format!("  {LABEL}"), fg(t.faint)),
-                sp(path, fg(t.muted).add_modifier(Modifier::UNDERLINED)),
-            ]
-        }),
+    let background = (running > 0).then(|| format!("{SPIN_MARK} 后台 {running} 在跑"));
+    // 有提示语时它占路径和维护说明的位置。
+    let status = app.status.clone();
+    // 选中的对话或项目组所在的目录，单击在访达里打开。
+    let path = match status {
+        Some(_) => None,
+        None => app.selected_dir().map(|d| tilde(&d, &app.home)),
     };
-    if app.status.is_none() && !right.is_empty() {
-        let w = line_width(&right).min(usize::from(inner.width)) as u16;
-        app.areas.path = Rect {
-            x: inner.right() - w,
-            width: w,
+    let note = maintenance_note(app).filter(|_| status.is_none());
+
+    // 右边除了路径正文以外的宽度，加上路径至少要的。
+    let right_w = |note: Option<&str>| {
+        let parts = [
+            background.as_deref().map(width),
+            note.map(width),
+            status.as_deref().map(width),
+            path.as_deref()
+                .map(|p| width(PATH_LABEL) + width(p).min(MIN_PATH)),
+        ];
+        let n = parts.iter().flatten().count();
+        parts.iter().flatten().sum::<usize>() + width(SEP) * n.saturating_sub(1)
+    };
+    let mut keys = keys::bar(app.selected_kind());
+    let fits = |keys: &[KeyHelp], gap: usize, note: Option<&str>| {
+        let rw = right_w(note);
+        line_width(&key_spans(keys, gap, t, accent)) + if rw > 0 { 2 + rw } else { 0 } <= total
+    };
+    // 放不下依次：键之间收成两格 → 维护说明写短 → 不写 → 从后往前少写几个键（⏎ 和 ? 一直在）。
+    let notes = note.iter().flatten().map(|n| Some(n.as_str()));
+    let (note, mut gap) = notes
+        .chain([None])
+        .flat_map(|n| [(n, 4), (n, 2)])
+        .find(|&(n, gap)| fits(&keys, gap, n))
+        .unwrap_or((None, 2));
+    while keys.len() > 2 && !fits(&keys, gap, note) {
+        keys.remove(keys.len() - 2);
+    }
+    // 少写了键，空出来的地方还给键之间的空。
+    if fits(&keys, 4, note) {
+        gap = 4;
+    }
+    let left = key_spans(&keys, gap, t, accent);
+
+    let mut right: Vec<Span<'static>> = Vec::new();
+    let background = background.map(|b| {
+        let style = fg(t.state(SessionState::Running));
+        push(&mut right, sp(b, style), t)
+    });
+    if let Some(n) = note {
+        push(&mut right, sp(n.to_owned(), fg(t.faint)), t);
+    }
+    if let Some(s) = &status {
+        push(&mut right, sp(s.clone(), fg(t.text)), t);
+    }
+    let path = path.map(|p| {
+        push(&mut right, sp(PATH_LABEL, fg(t.faint)), t);
+        // 和左边隔两格，放不下截掉中间（左边的按键让位）。只有路径本身带下划线、可点。
+        let at = line_width(&right);
+        let room = total
+            .saturating_sub(line_width(&left) + 2 + at)
+            .max(MIN_PATH);
+        let p = truncate_middle(&p, room);
+        let w = width(&p);
+        right.push(sp(p, fg(t.faint).add_modifier(Modifier::UNDERLINED)));
+        (at, w)
+    });
+    // 右边比整行还宽时 `row` 从行首画起、截掉尾巴，点击区跟着收。
+    let start = inner.x + (total - line_width(&right).min(total)) as u16;
+    let area = |(at, w): (usize, usize)| {
+        let r = Rect {
+            x: start + at as u16,
+            width: w as u16,
             ..inner
         };
-    }
+        r.intersection(inner)
+    };
+    app.areas.background = background.map(area).unwrap_or_default();
+    app.areas.path = path.map(area).unwrap_or_default();
     row(buf, inner, left, right);
 }
 

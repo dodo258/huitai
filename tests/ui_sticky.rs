@@ -1,4 +1,4 @@
-//! 展开的组标题整行垫底色；滚到组中间时组标题钉在列表第一行，看得到、点得到，选中的对话不会被它盖住。
+//! 滚到组中间时组标题钉在列表第一行，看得到、点得到，选中的对话不会被它盖住；矮窗口（不留白）和够高的窗口（组前空一行）都一样。
 
 mod ui_support;
 
@@ -8,14 +8,13 @@ use std::time::Instant;
 use huitai::core::Vendor;
 use huitai::ui::App;
 use huitai::ui::rows::{GroupKey, Row};
-use huitai::ui::theme::Theme;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
 use ui_support::*;
 
 const W: u16 = 120;
-/// 列表区只有 3 行高，shop 展开的 3 条对话加上前面的置顶组放不下，得滚。
+/// 列表区只有 3 行高，shop 展开的 3 条对话加上前面的置顶组放不下，得滚。不到 24 行，不留白。
 const H: u16 = 6;
 
 fn shop_header(app: &App) -> usize {
@@ -70,15 +69,9 @@ fn group_header_sticks_to_the_top_when_scrolled_inside() {
     assert!(app.list().offset > h, "组标题已经滚出去了");
     assert_eq!(app.list().sticky(), Some(h));
     let top = line_text(&buf, list.y);
-    assert!(
-        top.contains("shop") && top.contains('▾'),
-        "第一行是钉住的组标题：{top}"
-    );
-    // 钉住的那行和展开的组标题一样垫着底色。
-    assert_eq!(
-        buf[(list.x + 20, list.y)].bg,
-        Theme::DARK.band(Theme::DARK.accent(Vendor::Claude))
-    );
+    assert!(top.contains("shop"), "第一行是钉住的组标题：{top}");
+    // 矮窗口不留白：表头紧贴顶栏，列表从第 2 行起。
+    assert_eq!(list.y, 2);
 }
 
 #[test]
@@ -116,34 +109,37 @@ fn clicking_the_sticky_header_selects_the_group() {
     assert!(dump(&buf).contains("▸ shop"));
 }
 
+/// 够高的窗口里组标题上面空一行：组标题照样画在 `line_heights` 算出来的那一行（空行在它上面），
+/// 钉住、点钉住的标题也照旧。
 #[test]
-fn expanded_headers_are_tinted_collapsed_ones_are_not() {
+fn headers_land_on_their_line_with_gaps() {
     let mut app = demo_app(Vendor::Claude);
     let buf = render(&mut app, W, 30);
     let list = app.areas.list;
+    assert_eq!(list.y, 4);
     let heights = app.line_heights();
     let l = app.list();
-    let mut seen = (false, false);
+    let mut gaps = 0;
     for (i, r) in l.rows.iter().enumerate().skip(l.offset) {
         let Row::Header(g) = *r else { continue };
         // 组标题画在它那几行的最后一行（上面可能空一行）。
         let line = heights[l.offset..=i].iter().sum::<usize>() - 1;
-        if i == l.selected || line >= usize::from(list.height) {
-            continue;
+        if line >= usize::from(list.height) {
+            break;
         }
         let y = list.y + line as u16;
-        let bg = buf[(list.x + 20, y)].bg;
-        if app.folds.is_collapsed(&l.groups[g].key) {
-            assert_eq!(bg, Theme::DARK.base, "收起的组标题不垫底色");
-            seen.0 = true;
-        } else {
-            assert_eq!(
-                bg,
-                Theme::DARK.band(Theme::DARK.accent(Vendor::Claude)),
-                "展开的组标题垫底色"
+        let text = line_text(&buf, y);
+        assert!(text.contains(&l.groups[g].label), "第 {y} 行：{text}");
+        if app.gap_before(i) {
+            gaps += 1;
+            let above = line_text(&buf, y - 1);
+            assert!(
+                above[..above.len().min(usize::from(list.width))]
+                    .trim()
+                    .is_empty(),
+                "组标题上面空一行：{above}"
             );
-            seen.1 = true;
         }
     }
-    assert!(seen.0 || seen.1, "屏幕上至少有一个没选中的组标题");
+    assert!(gaps > 0, "演示数据里有展开的组，至少空一行");
 }

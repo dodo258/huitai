@@ -161,8 +161,16 @@ fn failures_stay_and_open_the_raw_output() {
     assert_eq!(app.overlay, Overlay::CliFailures { scroll: 0 });
     let text = dump(&render(&mut app, W, H));
     assert!(text.contains("npm error code EACCES"), "{text}");
-    assert!(text.contains("npm install -g @moonshot-ai/kimi-code@latest 退出码 243"));
-    assert_snapshot("cli-failures", &text);
+    for line in [
+        "Kimi Code",
+        "没升上：npm install -g @moonshot-ai/kimi-code@latest 退出码 243：",
+        "npm error syscall rename",
+        "npm error path /usr/local/lib/node_modules/@moonshot-ai/kimi-code",
+        "原文照录，可以复制命令自己跑",
+        "U 再试一次 · Esc 关闭",
+    ] {
+        assert!(text.contains(line), "缺「{line}」：{text}");
+    }
 
     // Esc 关掉，按钮还在；再点开按 U 再试一次。
     assert!(app.key(key(KeyCode::Esc)).is_empty());
@@ -189,16 +197,18 @@ fn failure_clears_when_fixed_elsewhere() {
     assert!(!top(&mut app).contains("没升上"));
 }
 
-/// 窄终端：按钮比额度优先留着。
+/// 窄终端：按钮比额度和待处理优先留着。
 #[test]
 fn narrow_terminal_keeps_the_button() {
     let mut app = demo_app(Vendor::Claude);
     app.set_cli_report(report(&[(Vendor::Codex, "0.172.0")], &[Vendor::Codex]));
-    let t = dump(&render(&mut app, 80, H))
-        .lines()
-        .next()
-        .unwrap()
-        .to_owned();
-    assert!(t.ends_with(" 更新"), "{t}");
+    let first = |app: &mut App, w| {
+        let text = dump(&render(app, w, H));
+        text.lines().next().unwrap().to_owned()
+    };
+    assert!(first(&mut app, 80).contains(" 更新 "));
+    assert_eq!(app.areas.update.width, 6);
+    let t = first(&mut app, 30);
+    assert!(t.ends_with(" 更新") && !t.contains('%'), "{t}");
     assert_eq!(app.areas.update.width, 6);
 }

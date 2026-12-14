@@ -5,7 +5,6 @@ mod ui_support;
 
 use huitai::core::{Config, SessionId, Vendor};
 use huitai::index::{Hit, Snippet};
-use huitai::ui::rows::Row;
 use huitai::ui::{App, Theme};
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::Color;
@@ -22,6 +21,25 @@ fn row_text(buf: &ratatui::buffer::Buffer, y: u16) -> String {
         .nth(usize::from(y))
         .unwrap_or_default()
         .to_owned()
+}
+
+/// 写着 `s` 的第一行。
+fn list_line_any<'a>(text: &'a str, s: &str) -> (usize, &'a str) {
+    text.lines()
+        .enumerate()
+        .find(|(_, l)| l.contains(s))
+        .unwrap_or_else(|| panic!("没有 {s}：{text}"))
+}
+
+/// 列表里写着 `s` 的那一行（预览区标题行也写对话标题，在右半边，不算）。
+fn list_line<'a>(text: &'a str, s: &str) -> (usize, &'a str) {
+    text.lines()
+        .enumerate()
+        .find(|(_, l)| {
+            l.find(s)
+                .is_some_and(|b| huitai::ui::text::width(&l[..b]) < 30)
+        })
+        .unwrap_or_else(|| panic!("列表里没有 {s}：{text}"))
 }
 
 #[test]
@@ -208,16 +226,18 @@ fn search_snippets() {
     let text = dump(&buf);
     assert_snapshot("search-snippets", &text);
 
-    // 命中词高亮：第 4 行（第二条结果下面那行）的「结算」加粗、垫强调色。
-    let line = row_text(&buf, 4);
+    // 命中词高亮：第二条结果下面那行的「结算」加粗、垫强调色。
+    let (y, _) = list_line(&text, "找到了");
+    let y = y as u16;
+    let line = row_text(&buf, y);
     let col = line
         .find("结算")
         .map(|b| huitai::ui::text::width(&line[..b]))
         .unwrap();
-    let cell = &buf[(col as u16, 4)];
+    let cell = &buf[(col as u16, y)];
     assert_eq!(cell.symbol(), "结");
     assert!(cell.modifier.contains(ratatui::style::Modifier::BOLD));
-    assert_ne!(cell.bg, buf[((col - 2) as u16, 4)].bg, "命中词垫底色");
+    assert_ne!(cell.bg, buf[((col - 2) as u16, y)].bg, "命中词垫底色");
 }
 
 #[test]
@@ -348,51 +368,51 @@ fn narrow_terminal_hides_preview() {
     assert_snapshot("narrow", &dump(&buf));
 }
 
+fn y_sel(buf: &ratatui::buffer::Buffer, selected: Color) -> u16 {
+    (2..H - 1)
+        .find(|y| buf[(1, *y)].bg == selected)
+        .expect("有选中行")
+}
+
 #[test]
 fn accent_follows_vendor() {
+    let t = Theme::DARK;
     for v in Vendor::ALL {
         let mut app = demo_app(v);
         let buf = render(&mut app, W, H);
-        let accent = Theme::DARK.accent(v);
-        // 印章「会话台」用当前这家的强调色做底、顶栏底色做字；当前标签只用强调色写字，不铺底。
-        assert_eq!(buf[(1, 0)].bg, accent, "{v} 印章底色");
-        assert_eq!(buf[(2, 0)].symbol(), "会");
-        assert_eq!(buf[(2, 0)].fg, Theme::DARK.bar, "{v} 印章字色");
+        let accent = t.accent(v);
+        // 「会话台」是标题色加粗的字，不再是印章；当前这家是强调色实块，字用 on_accent。
+        assert_eq!(buf[(1, 0)].symbol(), "会");
+        assert_eq!(buf[(1, 0)].fg, t.title, "{v}");
+        assert_eq!(buf[(1, 0)].bg, t.bar, "{v}");
         let (_, tab) = *app.areas.tabs.iter().find(|(tv, _)| *tv == v).unwrap();
-        assert_eq!(buf[(tab.x + 1, 0)].fg, accent, "{v} 当前标签字色");
-        assert_eq!(
-            buf[(tab.x + 1, 0)].bg,
-            Theme::DARK.bar,
-            "{v} 当前标签不铺底"
-        );
-        // 选中行：整行淡底，左边是强调色——对话是一道细条，项目组是加粗的序号。
-        let y = (2..H - 1)
-            .find(|y| buf[(1, *y)].bg == Theme::DARK.select)
-            .expect("有选中行");
-        let edge = buf[(0, y)].symbol();
-        assert!(edge == "▎" || edge.parse::<u8>().is_ok(), "{v} {edge}");
+        assert_eq!(buf[(tab.x + 1, 0)].bg, accent, "{v} 当前标签是实块");
+        assert_eq!(buf[(tab.x + 1, 0)].fg, t.on_accent(), "{v} 实块上的字");
+        // 选中行：整行带这家强调色的选中底色，第 0 格是强调色的 ▌。
+        let selected = t.selected(accent);
+        let y = y_sel(&buf, selected);
+        assert_eq!(buf[(0, y)].symbol(), "▌", "{v}");
         assert_eq!(buf[(0, y)].fg, accent);
-        // 顶栏下面一行是表头带，和顶栏同色。
-        assert_eq!(buf[(1, 1)].bg, Theme::DARK.bar);
-        assert_eq!(buf[(W - 2, 1)].bg, Theme::DARK.bar);
-        // 不选中的对话行、收起的组标题是列表底色（展开的组标题垫一层带强调色的底），预览区更深，顶栏底栏同色。
-        let l = app.list();
-        let list_y = app.areas.list.y;
-        let other = (l.offset..l.rows.len())
-            .find(|&i| {
-                i != l.selected
-                    && match l.rows[i] {
-                        Row::Item { .. } => true,
-                        Row::Header(g) => app.folds.is_collapsed(&l.groups[g].key),
-                    }
-            })
-            .map(|i| list_y + (i - l.offset) as u16)
-            // 只有一行（选中的）时，比列表下面的空行。
-            .unwrap_or(list_y + (l.rows.len() - l.offset) as u16);
-        assert_eq!(buf[(1, other)].bg, Theme::DARK.base);
-        assert_eq!(buf[(W - 2, 5)].bg, Theme::DARK.preview);
-        assert_eq!(buf[(W - 1, 0)].bg, Theme::DARK.bar);
-        assert_eq!(buf[(W - 1, H - 1)].bg, Theme::DARK.bar);
+        // 表头上下的空行：左边列表底色、右边预览底色，不再是顶栏色的表头带。
+        assert_eq!(buf[(1, 1)].bg, t.base);
+        assert_eq!(buf[(W - 2, 1)].bg, t.preview);
+        // 不选中的对话行、组标题都是列表底色（展开的组标题也不垫底），预览区更深，顶栏底栏同色。
+        let list = app.areas.list;
+        for y in list.top()..list.bottom() {
+            let want = if y == y_sel(&buf, selected) {
+                selected
+            } else {
+                t.base
+            };
+            // 宽字的后半格不算（TestBackend 里它没有颜色，终端上也不单独画）。
+            let wide = |x: u16| huitai::ui::text::width(buf[(x, y)].symbol()) > 1;
+            for x in (list.left() + 1..list.right()).filter(|&x| !wide(x - 1)) {
+                assert_eq!(buf[(x, y)].bg, want, "{v} 第 {y} 行第 {x} 格");
+            }
+        }
+        assert_eq!(buf[(W - 2, 5)].bg, t.preview);
+        assert_eq!(buf[(W - 1, 0)].bg, t.bar);
+        assert_eq!(buf[(W - 1, H - 1)].bg, t.bar);
     }
 }
 
@@ -407,8 +427,14 @@ fn light_theme_uses_light_palette() {
         .iter()
         .find(|(v, _)| *v == Vendor::Codex)
         .unwrap();
-    assert_eq!(buf[(1, 0)].bg, Theme::LIGHT.accent(Vendor::Codex));
-    assert_eq!(buf[(tab.x + 1, 0)].fg, Theme::LIGHT.accent(Vendor::Codex));
+    assert_eq!(buf[(1, 0)].bg, Theme::LIGHT.bar);
+    assert_eq!(buf[(tab.x + 1, 0)].bg, Theme::LIGHT.accent(Vendor::Codex));
+    assert_eq!(buf[(tab.x + 1, 0)].fg, Theme::LIGHT.on_accent());
+    // 中性浅灰底，不是奶油色：三个通道差不了几。
+    let Color::Rgb(r, g, b) = Theme::LIGHT.base else {
+        panic!("真彩色")
+    };
+    assert!(r.abs_diff(g) <= 4 && g.abs_diff(b) <= 4, "{r} {g} {b}");
     assert_ne!(Theme::LIGHT.base, Theme::DARK.base);
     assert!(matches!(Theme::LIGHT.base, Color::Rgb(r, _, _) if r > 200));
 }
@@ -425,10 +451,10 @@ fn same_name_projects_show_path_and_preview_shows_full_path() {
     let top = row_text(&render(&mut app, W, H), 0);
     // 八家同屏：当前这家写全名，别的家写短名。
     assert!(
-        top.contains("会话台") && top.contains("✻ Claude │ Codex │ pi │ Hermes │ Kimi"),
+        top.contains("会话台") && top.contains("✻ Claude  Codex pi Hermes Kimi"),
         "{top}"
     );
-    assert!(top.contains("5 小时") && top.contains("23%"));
+    assert!(top.contains("5h") && top.contains("23%"));
 }
 
 #[test]
@@ -445,9 +471,11 @@ fn running_preview_shows_live_screen() {
     assert!(!text.contains("--workers=4"));
     assert!(!text.contains("移动端走的是同一个组件"));
     // 颜色和样式照原样：绿色对勾、反显的 RUN、真彩色的厂商标记。
+    // 画面从「已在标签页打开」那行下面起（那行的 ✻ 是会话台自己写的，用强调色）。
+    let (opened, _) = list_line_any(&text, "已在标签页打开");
     let find = |sym: &str| {
         let area = app.areas.preview;
-        (area.top()..area.bottom())
+        (opened as u16 + 1..area.bottom())
             .flat_map(|y| (area.left()..area.right()).map(move |x| (x, y)))
             .find(|&p| buf[p].symbol() == sym)
             .unwrap_or_else(|| panic!("预览里没有 {sym}"))
@@ -485,32 +513,36 @@ fn live_screen_of_another_session_is_not_shown() {
     assert!(text.contains("移动端走的是同一个组件"));
 }
 
-/// 有新版：顶栏右侧额度前一句暗色「有新版 x.y.z · ai update」；设置里关了检查就不显示；后台是旧版的提示优先。
+/// 维护说明（有新版、后台是旧版）在底栏右边、路径前面，顶栏不写；关了检查新版本就不提示；
+/// 后台是旧版的优先；托管的对话都结束了（集合空了）就不提示。
 #[test]
-fn new_version_hint_in_top_bar() {
+fn maintenance_notes_follow_the_state() {
     let mut app = demo_app(Vendor::Claude);
-    let top = |app: &mut App, w| row_text(&render(app, w, H), 0);
-    assert!(!top(&mut app, W).contains("有新版"));
+    let rows = |app: &mut App| {
+        let buf = render(app, W, H);
+        (row_text(&buf, 0), row_text(&buf, H - 1))
+    };
+    let (top, bottom) = rows(&mut app);
+    assert!(!top.contains("有新版") && !bottom.contains("有新版"));
 
     app.new_version = Some("0.2.0".to_owned());
-    let wide = top(&mut app, W);
-    assert!(wide.contains("有新版 0.2.0 · ai update"), "{wide}");
-    let (hint, quota) = (wide.find("有新版").unwrap(), wide.find('%').unwrap());
-    assert!(hint < quota, "提示在额度前面：{wide}");
-    let buf = render(&mut app, W, H);
-    let x = (0..W).find(|&x| buf[(x, 0)].symbol() == "有").unwrap();
-    assert_eq!(buf[(x, 0)].fg, Theme::DARK.faint);
+    let (top, bottom) = rows(&mut app);
+    assert!(!top.contains("有新版"), "{top}");
+    let (hint, path) = (bottom.find("有新版").unwrap(), bottom.find("~/").unwrap());
+    assert!(hint < path, "提示在路径前面：{bottom}");
 
     app.config.check_updates = false;
-    assert!(!top(&mut app, W).contains("有新版"), "关了检查就不提示");
+    assert!(!rows(&mut app).1.contains("有新版"), "关了检查就不提示");
 
     app.config.check_updates = true;
     app.old_host = Some(["a"].into_iter().map(SessionId::from).collect());
-    let both = top(&mut app, W);
+    let (_, bottom) = rows(&mut app);
     assert!(
-        both.contains("后台是旧版") && !both.contains("有新版"),
-        "{both}"
+        bottom.contains("后台是旧版") && !bottom.contains("有新版"),
+        "{bottom}"
     );
+    app.old_host = Some(Default::default());
+    assert!(!rows(&mut app).1.contains("后台是旧版"));
 }
 
 /// 那家 CLI 有新版：顶栏那家标签后紧跟一个暗色「↑」，别的家不标；缩成标记时也跟着；关了检查新版本就不标。
@@ -522,8 +554,8 @@ fn cli_update_mark_after_the_tab() {
 
     app.cli_updates.insert(Vendor::Codex, "0.172.0".to_owned());
     let short = top(&mut app, W);
-    assert!(short.contains("│ Codex↑ │"), "写短名的标签带着：{short}");
-    let compact = top(&mut app, 100);
+    assert!(short.contains(" Codex↑ pi "), "写短名的标签带着：{short}");
+    let compact = top(&mut app, 80);
     assert!(compact.contains("◎↑"), "缩成标记的标签也带着：{compact}");
     assert!(!compact.contains("Claude↑"), "{compact}");
     let buf = render(&mut app, W, H);
@@ -540,47 +572,45 @@ fn cli_update_mark_after_the_tab() {
     assert!(!top(&mut app, W).contains('↑'), "关了检查就不标");
 }
 
-/// 八家同屏：放不下时别家先写短名，先省额度细节（来源、第二个窗口、进度条），再省状态的字；
+/// 八家同屏：放不下时别家先写短名，先省额度细节（来源、第二个窗口、刻度条），再省状态的字；
 /// 状态的数和额度百分比也放不下了，别家才缩成标记。
 #[test]
 fn other_tabs_keep_short_names_before_turning_into_marks() {
     let mut app = demo_app(Vendor::Claude);
     let top = |app: &mut App, w| row_text(&render(app, w, H), 0);
-    let names = "✻ Claude │ Codex │ pi │ Hermes │ Kimi │ Gemini │ OpenCode │ Antigravity";
+    let names = "✻ Claude  Codex pi Hermes Kimi Gemini OpenCode Antigravity";
     for w in [132, 150] {
         let t = top(&mut app, w);
         assert!(
-            t.contains(names) && t.contains("3 在跑") && t.contains("23%"),
+            t.contains(names) && t.contains("◆3 待处理") && t.contains("7d ▮▮▮▮╍╍╍╍╍╍ 41%"),
             "{w} 列：{t}"
         );
-        if w == 132 {
-            assert!(!t.contains("7 天"), "第二个窗口先让给名字：{t}");
-        }
     }
-    let t = top(&mut app, W);
-    assert!(
-        t.contains(names) && t.contains("3 在跑") && t.ends_with("额度 5 小时 23%"),
-        "进度条先让给名字，状态的字留着：{t}"
-    );
     let t = top(&mut app, 110);
     assert!(
-        t.contains(names) && t.contains("◐3 ◆3 ") && t.ends_with("额度 5 小时 23%"),
-        "再窄状态的字也让，数留着：{t}"
+        t.contains(names) && t.contains("◆3 待处理") && t.ends_with("5h ▮▮╍╍╍╍╍╍╍╍ 23%"),
+        "第二个窗口先让给名字：{t}"
     );
-    let narrow = top(&mut app, 100);
+    let t = top(&mut app, 90);
     assert!(
-        narrow.contains("✻ Claude │ ◎ │ π │ ☤ │ K") && narrow.contains("3 在跑"),
-        "{narrow}"
+        t.contains(names) && t.ends_with("◆3 待处理    5h 23%"),
+        "刻度条再让，状态的字留着：{t}"
     );
+    let t = top(&mut app, 80);
+    assert!(
+        t.contains(names) && t.ends_with("◆3  5h 23%"),
+        "再让状态的字：{t}"
+    );
+    // 再多一个「别处」的数就放不下短名了，别家缩成标记。
+    app.open_elsewhere.insert(SessionId::from("c-api-1"));
+    let narrow = top(&mut app, 80);
+    assert!(narrow.contains("✻ Claude  ◎ π ☤ K"), "{narrow}");
     // 全名放得下就照旧写全名。
     let wide = top(&mut app, 240);
-    assert!(
-        wide.contains("◎ Codex │ π pi │ ☤ Hermes │ K Kimi Code"),
-        "{wide}"
-    );
+    assert!(wide.contains("◎ Codex π pi ☤ Hermes K Kimi Code"), "{wide}");
 }
 
-/// 在跑、待处理、别处三段合计都有，右边又有额度：132 列、120 列每一家的页面上，别家都写短名，
+/// 待处理、别处两段合计都有，右边又有额度：132 列、120 列每一家的页面上，别家都写短名，
 /// 合计的数和额度的数都在。
 #[test]
 fn tabs_keep_short_names_with_totals_and_quota() {
@@ -611,10 +641,7 @@ fn tabs_keep_short_names_with_totals_and_quota() {
                 let label: String = (r.x..r.right()).map(|x| buf[(x, 0)].symbol()).collect();
                 assert!(label.contains(name), "{v} {w} 列，{name}：{t}");
             }
-            assert!(
-                t.contains("◐3") && t.contains("◆3") && t.contains("●1"),
-                "{v} {w} 列：{t}"
-            );
+            assert!(t.contains("◆3") && t.contains("●1"), "{v} {w} 列：{t}");
             let quota = match v {
                 Vendor::Claude => "23%",
                 Vendor::Codex => "9%",
@@ -624,35 +651,6 @@ fn tabs_keep_short_names_with_totals_and_quota() {
             assert!(t.contains(quota), "{v} {w} 列：{t}");
         }
     }
-}
-
-/// 后台是旧版：顶栏右侧额度前一句暗色提示，条数跟着托管的对话走；放不下额度时额度让位。
-#[test]
-fn old_daemon_hint_in_top_bar() {
-    let mut app = demo_app(Vendor::Claude);
-    let top = |app: &mut App, w| row_text(&render(app, w, H), 0);
-    assert!(!top(&mut app, W).contains("后台是旧版"));
-
-    app.old_host = Some(["a", "b"].into_iter().map(SessionId::from).collect());
-    let wide = top(&mut app, W);
-    assert!(
-        wide.contains("后台是旧版，2 条对话结束后自动换新"),
-        "{wide}"
-    );
-    let (hint, quota) = (wide.find("后台是旧版").unwrap(), wide.find('%').unwrap());
-    assert!(hint < quota, "提示在额度前面：{wide}");
-    let buf = render(&mut app, W, H);
-    let x = (0..W).find(|&x| buf[(x, 0)].symbol() == "后").unwrap();
-    assert_eq!(buf[(x, 0)].fg, Theme::DARK.faint);
-
-    // 印章、全局状态和四家标签占了左边，95 列时放得下提示、放不下额度。
-    let narrow = top(&mut app, 95);
-    assert!(narrow.contains("后台是旧版，2 条"), "{narrow}");
-    assert!(!narrow.contains('%'), "放不下时额度让位：{narrow}");
-
-    // 托管的对话都结束了（集合空了）就不提示。
-    app.old_host = Some(Default::default());
-    assert!(!top(&mut app, W).contains("后台是旧版"));
 }
 
 /// 多账号：同一家有两个账号时，每条标题后面用暗色小字写账号名；顶栏额度跟着选中对话的账号换。
@@ -681,15 +679,9 @@ fn two_accounts_label_rows_and_switch_quota() {
     select_id(&mut app, "c-shop-1");
     let text = dump(&render(&mut app, W, H));
     assert!(text.contains("23%"), "主账号的额度");
-    let line = text
-        .lines()
-        .find(|l| l.contains("把优惠券接口换成新版"))
-        .unwrap();
+    let (_, line) = list_line(&text, "把优惠券接口换成新版");
     assert!(line.contains("工作号"), "{line}");
-    let line = text
-        .lines()
-        .find(|l| l.contains("购物车结算按钮点了没反应"))
-        .unwrap();
+    let (_, line) = list_line(&text, "购物车结算按钮点了没反应");
     assert!(line.contains("默认"), "{line}");
     assert_snapshot("accounts", &text);
 
@@ -713,7 +705,7 @@ fn two_accounts_label_rows_and_switch_quota() {
     );
 }
 
-/// 上下文占用：有读数的行标题后写「上下文 N%」，80% 起黄、95% 起红；预览区标题行跟着写。
+/// 上下文占用：列表里 80% 起才写在状态列左边，80% 起黄、95% 起红；预览的状态行不管多少都写「· 上下文 N%」。
 /// 没读数的、读数之后又在会话台外面聊过（会话文件比读数新 10 分钟以上）的不写。
 #[test]
 fn context_use_on_rows_and_preview_head() {
@@ -736,121 +728,112 @@ fn context_use_on_rows_and_preview_head() {
     put(&mut app, "c-shop-3", 40.0, ago(60 * 30 + 11));
     let buf = render(&mut app, W, H);
     let text = dump(&buf);
-    let line_of = |s: &str| {
-        text.lines()
-            .position(|l| l.contains(s))
-            .unwrap_or_else(|| panic!("没有 {s}：{text}")) as u16
-    };
-    let row1 = row_text(&buf, line_of("购物车结算按钮点了没反应  "));
-    assert!(row1.contains("上下文 72%"), "{row1}");
-    assert!(row_text(&buf, line_of("把优惠券接口换成新版")).contains("上下文 85%"));
-    assert!(!row_text(&buf, line_of("结算页首屏加载慢")).contains("上下文"));
-    // 选中的是在跑的 c-shop-1：预览区标题行「在跑 … · 上下文 72%」。
-    // 预览区标题行就在预览区上面一行。
-    let head_text = row_text(&buf, app.areas.preview.y - 1);
-    assert!(head_text.contains("· 上下文 72%"), "{head_text}");
+    let (_, row1) = list_line(&text, "购物车结算按钮点了没反应");
+    assert!(!row1.contains("上下文"), "不到 80% 列表里不写：{row1}");
+    let (_, row2) = list_line(&text, "把优惠券接口换成新版");
+    assert!(row2.contains("上下文 85%"), "{row2}");
+    let (_, row3) = list_line(&text, "结算页首屏加载慢");
+    assert!(!row3.contains("上下文"), "{row3}");
+    // 选中的是在跑的 c-shop-1：预览正文第二行是状态行「◐ 在跑 · 上下文 72%」。
+    let state_line = row_text(&buf, app.areas.preview.y + 1);
+    assert!(state_line.contains("在跑 · 上下文 72%"), "{state_line}");
     assert_snapshot("context", &text);
 
-    // 颜色：没到 80% 是暗色，80% 起黄。
     let color_at = |buf: &ratatui::buffer::Buffer, y: u16, s: &str| {
         let line = row_text(buf, y);
-        let col = line[..line.find(s).unwrap()]
-            .chars()
-            .map(|c| unicode_width::UnicodeWidthChar::width(c).unwrap_or(0) as u16);
-        buf[(col.sum(), y)].fg
+        let col = huitai::ui::text::width(&line[..line.find(s).unwrap()]);
+        buf[(col as u16, y)].fg
     };
+    let (y2, _) = list_line(&text, "把优惠券接口换成新版");
     assert_eq!(
-        color_at(&buf, line_of("购物车结算按钮点了没反应  "), "上下文"),
-        Theme::DARK.muted
-    );
-    assert_eq!(
-        color_at(&buf, line_of("把优惠券接口换成新版"), "上下文"),
+        color_at(&buf, y2 as u16, "上下文"),
         Theme::DARK.state(SessionState::Waiting)
     );
 
-    // 选中不在跑的那条：预览标题行是「对话预览 · 上下文 85%」。
+    // 选中不在跑的那条：预览状态行也写「上下文 85%」。
     select_id(&mut app, "c-shop-2");
     load_preview(&mut app);
     let buf = render(&mut app, W, H);
-    let head_text = row_text(&buf, app.areas.preview.y - 1);
-    assert!(head_text.contains("上下文 85%"), "{head_text}");
+    let state_line = row_text(&buf, app.areas.preview.y + 1);
+    assert!(state_line.contains("上下文 85%"), "{state_line}");
 
     // 95% 起红：c-shop-3 换一份跟得上的读数。
     put(&mut app, "c-shop-3", 97.0, ago(60 * 30));
     let buf = render(&mut app, W, H);
     let text = dump(&buf);
-    let y = text
-        .lines()
-        .position(|l| l.contains("结算页首屏加载慢") && l.contains("上下文 97%"))
-        .expect("c-shop-3 有读数") as u16;
-    assert_eq!(color_at(&buf, y, "上下文"), Theme::DARK.alert());
+    let (y, line) = list_line(&text, "结算页首屏加载慢");
+    assert!(line.contains("上下文 97%"), "{line}");
+    assert_eq!(color_at(&buf, y as u16, "上下文"), Theme::DARK.alert());
 }
 
-/// 状态列给要你处理的状态补短词（「✓ 待读」）；窄到补了标题就剩不到 24 格（约 12 个汉字）时退回只写符号，标题不让位。
+/// 状态短词（在跑、待读、等回复）固定一列，紧挨着时间那一列；不到 80 列只留符号、标题、缩写时间，不写短词。
 #[test]
-fn status_words_fall_back_to_glyphs_when_tight() {
+fn status_words_sit_in_a_column_and_drop_when_narrow() {
     let row = |w: u16| {
         let mut app = demo_app(Vendor::Claude);
         let text = dump(&render(&mut app, w, 20));
-        text.lines()
-            .find(|l| l.contains("把优惠券"))
-            .unwrap_or_else(|| panic!("宽 {w}：{text}"))
-            .to_owned()
+        list_line(&text, "把优惠券").1.to_owned()
     };
-    for w in [W, 70] {
-        assert!(row(w).contains("✓ 待读"), "宽 {w}：{}", row(w));
+    let col = |line: &str, s: &str| {
+        let b = line.find(s).unwrap_or_else(|| panic!("没有 {s}：{line}"));
+        huitai::ui::text::width(&line[..b])
+    };
+    for w in [W, 80] {
+        let r = row(w);
+        assert_eq!(col(&r, "✓"), 5, "宽 {w}：{r}");
+        assert!(r.contains("待读"), "宽 {w}：{r}");
+        let mut app = demo_app(Vendor::Claude);
+        let text = dump(&render(&mut app, w, 20));
+        let (_, running) = list_line(&text, "购物车结算");
+        assert_eq!(
+            col(running, "在跑"),
+            col(&r, "待读"),
+            "短词对齐：{running}\n{r}"
+        );
     }
-    for w in [56, 48] {
+    for w in [79, 56, 48] {
         let r = row(w);
         assert!(r.contains('✓') && !r.contains("待读"), "宽 {w}：{r}");
+        assert!(r.trim_end().ends_with("26分"), "宽 {w}：{r}");
     }
 }
 
+/// 字重和列：选中的对话和组名标题色加粗，普通对话正文色常规字重；状态符号在第 5 格、标题在第 8 格，
+/// 动态跟着标题。宽屏写账号和快满的上下文；不到 80 列只留符号、标题、时间。
 #[test]
-fn list_weights_nest_and_narrow_fallback() {
+fn list_weights_columns_and_narrow_fallback() {
     use huitai::core::Account;
     use huitai::quota::ContextUse;
     use ratatui::style::Modifier;
 
-    let col_of = |line: &str, s: &str| {
-        line[..line.find(s).unwrap_or_else(|| panic!("没有 {s}：{line}"))]
-            .chars()
-            .map(|c| unicode_width::UnicodeWidthChar::width(c).unwrap_or(0) as u16)
-            .sum::<u16>()
-    };
-    // 列表里的那一处（预览区也会写标题，在右半边）。
     let find = |buf: &ratatui::buffer::Buffer, s: &str| {
         let text = dump(buf);
-        let (y, line) = text
-            .lines()
-            .enumerate()
-            .find(|(_, l)| l.contains(s) && col_of(l, s) < 40)
-            .unwrap_or_else(|| panic!("列表里没有 {s}：{text}"));
-        (col_of(line, s), y as u16, line.to_owned())
+        let (y, line) = list_line(&text, s);
+        let x = huitai::ui::text::width(&line[..line.find(s).unwrap()]);
+        (x as u16, y as u16, line.to_owned())
     };
 
-    // 宽屏：只有项目名和选中的对话粗体，普通对话标题色常规字重；对话比组名多缩两格，动态跟着标题。
+    let t = Theme::DARK;
     let mut app = demo_app(Vendor::Claude);
     with_moments(&mut app);
     select_id(&mut app, "c-shop-1");
     let buf = render(&mut app, W, H);
-    let t = Theme::DARK;
-    let (x, y, _) = find(&buf, "购物车结算按钮点了没反应");
-    assert_eq!(x, 6, "宽屏对话标题从第 6 格起");
+    let (x, y, line) = find(&buf, "购物车结算按钮点了没反应");
+    assert_eq!(x, 8, "对话标题从第 8 格起：{line}");
+    assert_eq!(buf[(5, y)].symbol(), "◐", "状态符号在第 5 格");
     assert!(buf[(x, y)].modifier.contains(Modifier::BOLD), "选中的加粗");
+    assert_eq!(buf[(x, y)].fg, t.title, "选中的用标题色");
     let (dx, _, line) = find(&buf, "Bash · npm run e2e");
-    assert_eq!(dx, 6, "动态和标题对齐：{line}");
+    assert_eq!(dx, 8, "动态和标题对齐：{line}");
     let (x, y, _) = find(&buf, "结算页首屏加载慢");
-    assert_eq!(x, 6);
-    assert!(
-        !buf[(x, y)].modifier.contains(Modifier::BOLD),
-        "普通对话不加粗"
-    );
-    assert_eq!(buf[(x, y)].fg, t.title, "普通对话用标题色");
+    assert_eq!(x, 8);
+    let cell = &buf[(x, y)];
+    assert!(!cell.modifier.contains(Modifier::BOLD), "普通对话不加粗");
+    assert_eq!(cell.fg, t.text, "普通对话用正文色");
     let (x, y, _) = find(&buf, "shop");
-    assert!(buf[(x, y)].modifier.contains(Modifier::BOLD), "项目名加粗");
+    assert!(buf[(x, y)].modifier.contains(Modifier::BOLD), "组名加粗");
+    assert_eq!(buf[(x, y)].fg, t.title, "组名用标题色");
 
-    // 窄屏：先收缩进，再收普通上下文和账号；快满的上下文留着；标题至少 12 格。
     let home = std::path::Path::new(HOME);
     let main = Account::new(Vendor::Claude, "默认", home.join(".claude"), home);
     let work = Account::new(Vendor::Claude, "工作号", home.join(".claude-work"), home);
@@ -860,34 +843,21 @@ fn list_weights_nest_and_narrow_fallback() {
     app.contexts.insert(SessionId::from("c-shop-1"), ctx(40.0));
     app.contexts.insert(SessionId::from("c-shop-2"), ctx(85.0));
 
-    let buf = render(&mut app, 72, 12);
-    let (x, _, line) = find(&buf, "购物车结算按钮");
-    assert_eq!(x, 6, "放得下时还缩：{line}");
-    assert!(line.contains("默认  上下文 40%"), "{line}");
-
-    let buf = render(&mut app, 66, 12);
-    let (x, _, line) = find(&buf, "购物车结算");
-    assert_eq!(x, 4, "先收缩进：{line}");
-    assert!(line.contains("默认  上下文 40%"), "后缀还在：{line}");
-
-    let buf = render(&mut app, 60, 12);
-    let (_, _, line) = find(&buf, "购物车结算");
-    assert!(!line.contains("上下文"), "再收普通上下文：{line}");
-    assert!(line.contains("默认"), "账号后收：{line}");
+    let buf = render(&mut app, W, 12);
+    let (_, _, line) = find(&buf, "购物车结算按钮");
+    assert!(line.contains("默认") && !line.contains("上下文"), "{line}");
     let (_, _, line) = find(&buf, "把优惠券");
-    assert!(line.contains("上下文 85%"), "快满的留着：{line}");
+    assert!(line.contains("上下文 85%"), "快满的写：{line}");
 
-    for w in [56, 48, 40] {
+    for w in [79, 56, 40] {
         let buf = render(&mut app, w, 12);
         for title in ["购物车结算", "把优惠券接", "结算页首屏"] {
             let (x, _, line) = find(&buf, title);
-            let title_w = line[line.find(title).unwrap()..]
-                .split("  ")
-                .next()
-                .map_or(0, unicode_width::UnicodeWidthStr::width);
-            assert_eq!(x, 4, "{w} 列：{line}");
-            // 12 格里放不下半个汉字时空一格。
-            assert!(title_w >= 11, "{w} 列标题至少留 12 格：{line}");
+            assert_eq!(x, 8, "{w} 列：{line}");
+            assert!(
+                !line.contains("默认") && !line.contains("上下文"),
+                "{w} 列只留符号、标题、时间：{line}"
+            );
         }
     }
 }

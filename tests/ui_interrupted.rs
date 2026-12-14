@@ -90,12 +90,102 @@ fn no_interrupted_conversations_keeps_the_list_as_is() {
 fn r_resumes_every_interrupted_conversation_of_all_vendors() {
     let mut app = interrupted_app();
     let effects = press(&mut app, 'R');
-    let [Effect::ResumeInterrupted(entries)] = effects.as_slice() else {
+    let [
+        Effect::ResumeInterrupted {
+            entries,
+            skipped: 0,
+        },
+    ] = effects.as_slice()
+    else {
         panic!("R 应该接着做被中断的，得到 {effects:?}");
     };
     let mut got: Vec<&str> = entries.iter().map(|e| e.session.id.as_str()).collect();
     got.sort_unstable();
     assert_eq!(got, ["p-blog-2", "x-api-2"]);
+}
+
+/// ⇧R 跳过正在别处（桌面端、别的终端）用着的：再起一个 CLI 会和它同写一个会话文件。
+#[test]
+fn shift_r_skips_conversations_open_elsewhere() {
+    let mut app = interrupted_app();
+    app.open_elsewhere.insert(SessionId::from("x-api-2"));
+    let effects = press(&mut app, 'R');
+    let [Effect::ResumeInterrupted { entries, skipped }] = effects.as_slice() else {
+        panic!("R 应该接着做没在别处用的，得到 {effects:?}");
+    };
+    let got: Vec<&str> = entries.iter().map(|e| e.session.id.as_str()).collect();
+    assert_eq!(got, ["p-blog-2"]);
+    assert_eq!(*skipped, 1);
+
+    // 全都在别处用着：不派活，底栏说跳过了几条、为什么。
+    app.open_elsewhere.insert(SessionId::from("p-blog-2"));
+    assert!(press(&mut app, 'R').is_empty());
+    assert_eq!(
+        app.status.as_deref(),
+        Some("跳过 2 条：它们正在别处（桌面端或别的终端）用着，不再重开一份")
+    );
+}
+
+/// 小写 r 不做事，底栏提示按 ⇧R；搜索框里照常是字。
+#[test]
+fn lowercase_r_hints_shift_r() {
+    let mut app = interrupted_app();
+    assert!(press(&mut app, 'r').is_empty());
+    assert_eq!(app.status.as_deref(), Some("全部接着做按 ⇧R"));
+
+    let mut app = demo_app(Vendor::Claude);
+    assert!(press(&mut app, 'r').is_empty());
+    assert_eq!(app.status.as_deref(), Some("⇧R 是恢复上次的标签页"));
+
+    press(&mut app, '/');
+    press(&mut app, 'r');
+    assert_eq!(app.search.as_ref().map(|s| s.query.as_str()), Some("r"));
+    assert_eq!(app.status, None);
+}
+
+/// 被中断之后有没有在别处接着做过，只有这一个判断（会话台的「被中断」组按它去留）。
+#[test]
+fn resumed_elsewhere_needs_activity_after_the_interruption() {
+    use std::time::Duration;
+    let mut app = interrupted_app();
+    let id = SessionId::from("x-api-2");
+    let e = app
+        .list_of(Vendor::Codex)
+        .entries
+        .iter()
+        .find(|e| e.session.id == id)
+        .unwrap()
+        .clone();
+    let secs = |n: u64| Duration::from_secs(n);
+    // 被中断在最后一条消息之后 10 分钟。
+    let t0 = e.session.last_active + secs(600);
+    let later = t0 + secs(3600);
+
+    // 被中断之后没写过、也没开着：没接着做过。
+    assert!(!app.resumed_elsewhere(&e, t0, later));
+    // 中断后写过：接着做过。
+    app.written.insert(id.clone(), t0 + secs(300));
+    assert!(app.resumed_elsewhere(&e, t0, later));
+    // 只在中断前写过（哪怕离现在不到 2 分钟、`elsewhere` 为真）：不算。
+    app.written.insert(id.clone(), t0 - secs(20));
+    app.now = t0 + secs(90);
+    assert!(app.elsewhere(&e));
+    assert!(!app.resumed_elsewhere(&e, t0, t0 + secs(90)));
+    // 宽限期内（CLI 收尾的写入）：不算。
+    app.written.insert(id.clone(), t0 + secs(30));
+    assert!(!app.resumed_elsewhere(&e, t0, t0 + secs(50)));
+    assert!(app.resumed_elsewhere(&e, t0, t0 + secs(61)));
+    // 会话台自己结束托管它之前写的：不算。
+    app.ended(id.clone(), t0 + secs(40));
+    assert!(!app.resumed_elsewhere(&e, t0, later));
+
+    // 现在别处有进程开着它（进程参数里不带账号前缀也认）：接着做过。
+    app.written.remove(&id);
+    app.open_elsewhere.insert(SessionId::from(id.native()));
+    assert!(app.resumed_elsewhere(&e, t0, later));
+    // 会话台自己托管着（有标签页接着）：不是别处。
+    app.attached.insert(id.clone());
+    assert!(!app.resumed_elsewhere(&e, t0, later));
 }
 
 #[test]

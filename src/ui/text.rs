@@ -96,7 +96,16 @@ pub fn wrap(s: &str, max: usize) -> Vec<String> {
             }
             let w = char_width(c);
             if used + w > max {
-                let carry = word_tail(&line, c);
+                // 折行处的空格不带到下一行开头。
+                if c == ' ' {
+                    lines.push(std::mem::take(&mut line).trim_end().to_owned());
+                    used = 0;
+                    continue;
+                }
+                let carry = match word_tail(&line, c) {
+                    t if t.is_empty() => punct_carry(&line, c),
+                    t => t,
+                };
                 line.truncate(line.len() - carry.len());
                 lines.push(std::mem::take(&mut line).trim_end().to_owned());
                 used = width(&carry);
@@ -131,6 +140,19 @@ fn word_tail(line: &str, next: char) -> String {
     line[start..].to_owned()
 }
 
+/// 中文避头：`next` 是不能放行首的标点（，。、；：！？）」』》…）时，把行尾一个字一起带到下一行。
+/// 行里只剩一个字或行尾本身就是这类标点时不带，硬断。
+fn punct_carry(line: &str, next: char) -> String {
+    const NO_START: &str = "，。、；：！？）」』》〉】…,.;:!?)";
+    let Some(last) = line.chars().last() else {
+        return String::new();
+    };
+    if !NO_START.contains(next) || NO_START.contains(last) || line.chars().count() < 2 {
+        return String::new();
+    }
+    last.to_string()
+}
+
 /// 「刚刚」「3 分钟前」「2 小时前」「昨天」「5 天前」「3 个月前」「2 年前」。
 pub fn ago(then: SystemTime, now: SystemTime) -> String {
     let secs = now.duration_since(then).unwrap_or(Duration::ZERO).as_secs();
@@ -143,6 +165,20 @@ pub fn ago(then: SystemTime, now: SystemTime) -> String {
         _ if d < 30 => format!("{d} 天前"),
         _ if d < 365 => format!("{} 个月前", d / 30),
         _ => format!("{} 年前", d / 365),
+    }
+}
+
+/// 窄屏列表用的缩写：「刚刚」「18分」「2时」「13天」「3个月」「2年」。
+pub fn ago_short(then: SystemTime, now: SystemTime) -> String {
+    let secs = now.duration_since(then).unwrap_or(Duration::ZERO).as_secs();
+    let (m, h, d) = (secs / 60, secs / 3600, secs / 86_400);
+    match () {
+        _ if m < 1 => "刚刚".to_owned(),
+        _ if h < 1 => format!("{m}分"),
+        _ if d < 1 => format!("{h}时"),
+        _ if d < 30 => format!("{d}天"),
+        _ if d < 365 => format!("{}个月", d / 30),
+        _ => format!("{}年", d / 365),
     }
 }
 
@@ -283,6 +319,16 @@ mod tests {
     }
 
     #[test]
+    fn wrap_keeps_punctuation_and_spaces_off_line_starts() {
+        // 逗号不放行首：行尾的字一起带下去。
+        assert_eq!(wrap("一二三四，五", 8), vec!["一二三", "四，五"]);
+        // 折在空格上：空格不带到下一行开头。
+        assert_eq!(wrap("一二三四 五", 8), vec!["一二三四", "五"]);
+        // 只有一个字时硬断，不死循环。
+        assert_eq!(wrap("一，", 2), vec!["一", "，"]);
+    }
+
+    #[test]
     fn relative_times() {
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000_000);
         let before = |s| now - Duration::from_secs(s);
@@ -292,6 +338,20 @@ mod tests {
         assert_eq!(ago(before(90_000), now), "昨天");
         assert_eq!(ago(before(5 * 86_400), now), "5 天前");
         assert_eq!(ago(now + Duration::from_secs(5), now), "刚刚");
+    }
+
+    #[test]
+    fn short_relative_times() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(100_000_000);
+        let ago = |s| ago_short(now - Duration::from_secs(s), now);
+        assert_eq!(ago(59), "刚刚");
+        assert_eq!(ago(18 * 60), "18分");
+        assert_eq!(ago(2 * 3600 + 59), "2时");
+        assert_eq!(ago(90_000), "1天");
+        assert_eq!(ago(13 * 86_400), "13天");
+        assert_eq!(ago(65 * 86_400), "2个月");
+        assert_eq!(ago(800 * 86_400), "2年");
+        assert_eq!(ago_short(now + Duration::from_secs(5), now), "刚刚");
     }
 
     #[test]

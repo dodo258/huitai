@@ -17,6 +17,11 @@ const W: u16 = 120;
 const H: u16 = 30;
 const X: u16 = 6;
 
+/// Claude 页的选中底色。
+fn selected(t: &Theme) -> Color {
+    t.selected(t.accent(Vendor::Claude))
+}
+
 /// 这条对话所在的屏幕行。
 fn row_of(app: &mut App, id: &str) -> u16 {
     let title = app
@@ -99,8 +104,8 @@ fn waiting_lights_yellow_and_only_after_running() {
     select_id(&mut app, "c-shop-1");
     let y = row_of(&mut app, "c-shop-1");
     let buf = render(&mut app, W, H);
-    assert_ne!(buf[(X, y)].bg, t.select);
-    assert_eq!(buf[(0, y)].symbol(), "▎");
+    assert_ne!(buf[(X, y)].bg, selected(&t));
+    assert_eq!(buf[(0, y)].symbol(), "▌");
     assert_eq!(buf[(0, y)].bg, buf[(X, y)].bg);
 }
 
@@ -112,16 +117,20 @@ fn collapsed_group_header_lights_for_its_conversation() {
     // 选中 c-shop-1，← 收起它所在的组，选中落到组标题上。
     app.key(key(KeyCode::Left));
     let y = row_of_header(&mut app);
-    assert_eq!(bg_at(&mut app, y), t.select);
+    assert_eq!(bg_at(&mut app, y), selected(&t));
     app.set_state(SessionId::from("c-shop-1"), SessionState::Done);
-    assert_ne!(bg_at(&mut app, y), t.select, "收起的组替里面刚做完的那条亮");
+    assert_ne!(
+        bg_at(&mut app, y),
+        selected(&t),
+        "收起的组替里面刚做完的那条亮"
+    );
 }
 
 /// 选中行（组标题）的屏幕行。
 fn row_of_header(app: &mut App) -> u16 {
     let buf = render(app, W, H);
     (2..H)
-        .find(|&y| buf[(X, y)].bg == Theme::DARK.select)
+        .find(|&y| buf[(X, y)].bg == selected(&Theme::DARK))
         .expect("有选中行")
 }
 
@@ -139,16 +148,16 @@ fn quota_bar_turns_yellow_then_red() {
         }]);
         app.quota.insert((Vendor::Codex, String::new()), r);
         // 没地方画额度条时只剩百分比，颜色照变。
-        let narrow = render(app, W, H);
+        let narrow = render(app, 60, H);
         // 额度条和八家短名都写得下的宽度。
         let buf = render(app, 140, H);
         let x = (0..140)
-            .find(|&x| buf[(x, 0)].symbol() == "━")
+            .find(|&x| buf[(x, 0)].symbol() == "▮")
             .expect("有额度条");
         assert_eq!(pct_fg(&narrow), pct_fg(&buf));
         (buf[(x, 0)].fg, pct_fg(&buf))
     };
-    assert_eq!(bar(&mut app, 50.0), (t.accent(Vendor::Codex), t.text));
+    assert_eq!(bar(&mut app, 50.0), (t.accent(Vendor::Codex), t.title));
     let yellow = t.state(SessionState::Waiting);
     assert_eq!(bar(&mut app, 80.0), (yellow, yellow));
     assert_eq!(bar(&mut app, 94.0), (yellow, yellow));

@@ -8,7 +8,8 @@ pub(super) enum Job {
     Open(Box<Entry>),
     New(Vendor, PathBuf),
     RestoreTabs,
-    ResumeInterrupted(Vec<Entry>),
+    /// 要重开的被中断对话，和因为正在别处用着跳过的条数。
+    ResumeInterrupted(Vec<Entry>, usize),
     Dismiss(SessionId),
     /// 列表里被中断的这条已经在它自己的 id 下重新跑起来了：把守护进程用别的 id（临时 id）记的那条被中断记录清掉。
     Restarted(SessionId),
@@ -157,7 +158,7 @@ impl Worker {
             Job::Open(e) => self.open(&e),
             Job::New(v, cwd) => self.new_session(v, &cwd),
             Job::RestoreTabs => self.restore_tabs(),
-            Job::ResumeInterrupted(entries) => self.resume_interrupted(&entries),
+            Job::ResumeInterrupted(entries, skipped) => self.resume_interrupted(&entries, skipped),
             Job::Dismiss(id) => self.dismiss(&[id]).map(|()| "已移出「被中断」".to_owned()),
             Job::Restarted(id) => match self.dismiss_quietly(&[id]) {
                 Ok(list) => return Some(Msg::Interrupted(list)),
@@ -298,7 +299,11 @@ impl Worker {
     /// R：被中断的对话全部在新标签页重开，命令带那句「继续上次没做完的事……」。
     /// 开了标签页不算恢复：CLI 真起来了，守护进程才把它移出被中断（见 `Loop::host_event`）；
     /// attach 没接上、CLI 没起来的，留在被中断里还能再按 R。
-    pub(super) fn resume_interrupted(&self, entries: &[Entry]) -> io::Result<String> {
+    pub(super) fn resume_interrupted(
+        &self,
+        entries: &[Entry],
+        skipped: usize,
+    ) -> io::Result<String> {
         let sources = self.ctx.sources()?;
         let hosted: HashSet<SessionId> = hosted_list(&self.ctx).into_iter().map(|h| h.id).collect();
         let mut opened = Vec::new();
@@ -317,7 +322,7 @@ impl Worker {
                 Err(err) => failed.push(format!("「{}」{err}", truncate(e.title(), 16))),
             }
         }
-        Ok(resume_report(&opened, &failed))
+        Ok(resume_report(&opened, &failed, skipped))
     }
 
     /// 撞额度到点自动继续：和 R 同一套发送方式（[`register_continue`]，命令带 [`AUTO_CONTINUE_MESSAGE`]）。

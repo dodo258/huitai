@@ -1,5 +1,7 @@
-  会话台    ✻ Claude │ ◎ Codex │ π pi │ ☤ Hermes │ K Kimi Code │ ✦ Gemini │ ⌬ OpenCode │ A Antigravity      额度读取中…
+ 会话台  ✻ Claude  ◎ Codex π pi ☤ Hermes K Kimi Code ✦ Gemini ⌬ OpenCode A Antigravity                      额度读取中…
+
     项目
+
 
   还没有 Claude 对话
   按 n 在 ~/projects/shop 新建一条
@@ -25,6 +27,4 @@
 
 
 
-
-
- / 搜索   n 新对话   m 新项目   Tab 换 AI   ? 全部按键
+ / 搜索    n 新对话    m 新项目    Tab 换 AI    ? 全部按键

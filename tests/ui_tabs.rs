@@ -1,4 +1,4 @@
-//! 顶栏标签：做成一排按钮（垫底色，看得出能点）；没装的那家（数据目录不在、也没有对话）不显示，Tab 跳过它。
+//! 顶栏标签：当前这家是强调色实块，别的家次要色；没装的那家（数据目录不在、也没有对话）不显示，Tab 跳过它。
 
 mod ui_support;
 
@@ -84,23 +84,22 @@ fn hidden_current_vendor_moves_to_first_shown() {
 }
 
 #[test]
-fn tabs_read_as_tabs_without_background_blocks() {
-    // 照 gitui / ratatui Tabs：不垫底色；标签之间一道淡竖线；当前这家强调色加粗加下划线，别的家次要色。
+fn only_the_current_tab_is_a_block() {
     let mut app = demo_app(Vendor::Codex);
     only_first_four(&mut app);
     let buf = render(&mut app, W, H);
     let t = Theme::DARK;
     let line = top(&mut app);
-    assert!(line.contains("✻ Claude │ ◎ Codex │ π pi"), "{line}");
+    assert!(line.contains("✻ Claude  ◎ Codex  π pi ☤ Hermes"), "{line}");
     for (v, r) in app.areas.tabs.clone() {
-        let c = &buf[(r.x + 2, r.y)];
-        assert_eq!(c.bg, t.bar, "{v} 不垫底色");
         if v == Vendor::Codex {
-            assert_eq!(c.fg, t.accent(v));
-            assert!(c.modifier.contains(ratatui::style::Modifier::UNDERLINED));
+            let c = &buf[(r.x + 1, r.y)];
+            assert_eq!(c.bg, t.accent(v));
+            assert_eq!(c.fg, t.on_accent());
         } else {
+            let c = &buf[(r.x, r.y)];
+            assert_eq!(c.bg, t.bar, "{v} 不垫底色");
             assert_eq!(c.fg, t.muted);
-            assert!(!c.modifier.contains(ratatui::style::Modifier::UNDERLINED));
         }
     }
 }
@@ -108,16 +107,20 @@ fn tabs_read_as_tabs_without_background_blocks() {
 #[test]
 fn very_narrow_terminal_shrinks_other_tabs_to_marks() {
     let mut app = demo_app(Vendor::Codex);
-    only_first_four(&mut app);
-    // 别的都去掉了还放不下四家全名：别的家只留标记，当前这家写全名，标签还能点。
-    let line = dump(&render(&mut app, 40, H))
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .to_owned();
-    assert!(line.contains("✻ │ ◎ Codex │ π │ ☤"), "{line}");
+    // 80 列上八家、又有待处理和别处：别的家只留标记，当前这家写全名，标签还能点。
+    app.open_elsewhere
+        .insert(huitai::core::SessionId::from("c-api-1"));
+    let first = |app: &mut App, w| {
+        let text = dump(&render(app, w, H));
+        text.lines().next().unwrap_or_default().to_owned()
+    };
+    let line = first(&mut app, 80);
+    assert!(line.contains("✻  ◎ Codex  π ☤ K"), "{line}");
     let shown: Vec<Vendor> = app.areas.tabs.iter().map(|(v, _)| *v).collect();
     assert_eq!(shown, app.shown);
+    // 不到 80 列只写当前这家。
+    let line = first(&mut app, 40);
+    assert!(line.contains("‹  ◎ Codex  › 2/8"), "{line}");
     // 宽的时候照旧写全名。
-    assert!(top(&mut app).contains("✻ Claude │ ◎ Codex │ π pi │ ☤ Hermes"));
+    assert!(first(&mut app, 240).contains("✻ Claude  ◎ Codex  π pi ☤ Hermes"));
 }

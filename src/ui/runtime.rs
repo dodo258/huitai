@@ -284,6 +284,7 @@ pub fn run(update_check: UpdateCheck) -> io::Result<()> {
         cli,
         rx,
         stopped: Vec::new(),
+        dismissing: HashSet::new(),
         hosted: Vec::new(),
         claims_stamp: ClaimsStamp::default(),
         config_unreadable,
@@ -539,8 +540,54 @@ fn register_continue(
     Ok((ctx.register(&s.id, s.vendor, &s.cwd, cmd)?, delivery))
 }
 
-/// R 的结果：开了几个、话到没到（按家说要按回车还是要自己输入）、没打开的第一条原因。
-fn resume_report(opened: &[(Vendor, Delivery)], failed: &[String]) -> String {
+/// 被中断的对话（`map`：列表 id → 守护进程 id）里挑出在别处接着做过的（[`App::resumed_elsewhere`]），
+/// 返回（还列进「被中断」组的，这次要请守护进程移出的）。`asked` 记着已经请求移出过的，同一条不重复请求；
+/// 守护进程已经拿掉的（不在 `map` 里了）从里面清掉。记录没有被中断时刻（旧版守护进程写的）就用 `file_time`
+/// （`interrupted.json` 的修改时间），也取不到就不判、照常列着。
+fn split_resumed(
+    app: &App,
+    map: &HashMap<SessionId, SessionId>,
+    records: &[RunRecord],
+    file_time: Option<SystemTime>,
+    now: SystemTime,
+    asked: &mut HashSet<SessionId>,
+) -> (HashSet<SessionId>, Vec<SessionId>) {
+    asked.retain(|id| map.contains_key(id));
+    let mut shown = HashSet::new();
+    let mut dismiss = Vec::new();
+    for (list_id, host_id) in map {
+        let resumed = records.iter().find(|r| r.id == *host_id).is_some_and(|r| {
+            let at = match r.interrupted_at {
+                0 => file_time,
+                secs => Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs)),
+            };
+            let entry = app
+                .list_of(r.vendor)
+                .entries
+                .iter()
+                .find(|e| e.session.id == *list_id);
+            matches!((entry, at), (Some(e), Some(at)) if app.resumed_elsewhere(e, at, now))
+        });
+        if !resumed {
+            shown.insert(list_id.clone());
+        } else if asked.insert(list_id.clone()) {
+            dismiss.push(list_id.clone());
+        }
+    }
+    (shown, dismiss)
+}
+
+/// R 的结果：开了几个、话到没到（按家说要按回车还是要自己输入）、没打开的第一条原因，
+/// 再补一句因为正在别处用着跳过了几条。
+fn resume_report(opened: &[(Vendor, Delivery)], failed: &[String], skipped: usize) -> String {
+    let report = opened_report(opened, failed);
+    match skipped {
+        0 => report,
+        n => format!("{report}，跳过 {n} 条别处在用的"),
+    }
+}
+
+fn opened_report(opened: &[(Vendor, Delivery)], failed: &[String]) -> String {
     let vendors = |want: Delivery| {
         let mut names: Vec<&str> = Vec::new();
         for (v, d) in opened {
@@ -815,14 +862,22 @@ fn enter_screen() -> io::Result<()> {
         EnableFocusChange,
         EnableBracketedPaste,
         ratatui::crossterm::cursor::Hide
-    )
+    )?;
+    // 标签页标题写「会话台」（先压栈，离开时还原），不挂着 shell 的目录名让人以为会话台在那个目录里。
+    write!(out, "\x1b[22;0t\x1b]2;{TITLE}\x07")?;
+    out.flush()
 }
+
+/// 会话台在前台时终端标签页的标题。
+const TITLE: &str = "会话台";
 
 /// 交出终端、退出、崩溃时都走这里：关掉自己开的终端模式（交给对话的终端要干净）。
 fn leave_screen() {
     if KEYBOARD_ENHANCED.get() == Some(&true) {
         let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
     }
+    // 还原进来时压栈的标签页标题（终端不支持标题栈时什么都不做，shell 下次提示符会自己再设）。
+    let _ = write!(io::stdout(), "\x1b[23;0t");
     let _ = execute!(
         io::stdout(),
         DisableBracketedPaste,
@@ -902,6 +957,8 @@ struct Loop {
     rx: Receiver<Msg>,
     /// 守护进程记着的被中断对话。
     stopped: Vec<RunRecord>,
+    /// 在别处接着做过、已请守护进程移出被中断的对话（列表 id），同一条不重复请求（[`split_resumed`]）。
+    dismissing: HashSet<SessionId>,
     /// 守护进程托管着的对话（上次 `List` 的结果，之后按事件增减）：认 v0.1.3 以原生 id 托管的那些用。
     hosted: Vec<HostedInfo>,
     /// 认领记录文件上次看到的样子：别的会话台改了就读回来接上（[`Claims::adopt`]）。
@@ -1282,6 +1339,8 @@ impl Loop {
     }
 
     /// 被中断记录或列表变了：重新对到列表里，更新「被中断」组和动作线程用的对照表。
+    /// 在别处（桌面端、别的终端）接着做过的不再列，并请守护进程移出（[`split_resumed`]）；
+    /// 对照表里仍留着它们，移出时要靠它换回守护进程用的 id。
     fn refresh_interrupted(&mut self) {
         let app = &self.app;
         let map = resolve_interrupted(
@@ -1289,8 +1348,29 @@ impl Loop {
             |v| app.list_of(v).entries.as_slice(),
             lock(&self.ctx.claims).bound(),
         );
-        self.app.set_interrupted(map.keys().cloned().collect());
+        let file_time = self
+            .stopped
+            .iter()
+            .any(|r| r.interrupted_at == 0)
+            .then(|| {
+                std::fs::metadata(host::interrupt::interrupted_path(&self.ctx.data_dir))
+                    .and_then(|m| m.modified())
+                    .ok()
+            })
+            .flatten();
+        let (shown, dismiss) = split_resumed(
+            app,
+            &map,
+            &self.stopped,
+            file_time,
+            SystemTime::now(),
+            &mut self.dismissing,
+        );
+        self.app.set_interrupted(shown);
         *lock(&self.ctx.interrupted) = map;
+        for id in dismiss {
+            let _ = self.jobs.send(Job::Dismiss(id));
+        }
     }
 
     /// 开 / 关「开机自动打开会话台」：写或删登录项。没做成就把开关改回去。
@@ -1435,8 +1515,8 @@ impl Loop {
                     return Ok(());
                 }
             },
-            Effect::ResumeInterrupted(entries) => {
-                match restore_job(&self.ctx.terminal, Some(entries)) {
+            Effect::ResumeInterrupted { entries, skipped } => {
+                match restore_job(&self.ctx.terminal, Some((entries, skipped))) {
                     Ok(job) => self.leave_for(job),
                     Err(note) => {
                         self.app.status = Some(note);
@@ -1566,6 +1646,8 @@ impl Loop {
             Msg::Context(c) => self.app.contexts = c,
             Msg::Procs(ids) => {
                 self.app.open_elsewhere = ids;
+                // 别处开着的变了，被中断时刻过了宽限期：都要重新看哪些在别处接着做过。
+                self.refresh_interrupted();
             }
             Msg::Hosted(infos) => {
                 if let Some(old) = self.app.old_host.as_mut() {
@@ -1772,12 +1854,12 @@ fn back_note(
 
 /// R：恢复上次的标签页（`interrupted` 为 `None`）或接着做被中断的对话。开不了新标签页的终端（tmux 等）不派活：
 /// 动作线程会在当前窗口跑 attach，和会话台抢同一个终端（审计第 13 条）。
-fn restore_job(terminal: &Term, interrupted: Option<Vec<Entry>>) -> Result<Job, String> {
+fn restore_job(terminal: &Term, interrupted: Option<(Vec<Entry>, usize)>) -> Result<Job, String> {
     if !terminal.has_tabs() {
         return Err(format!("{terminal} 开不了新标签页：请逐条选中按 ⏎ 接着做"));
     }
     Ok(match interrupted {
-        Some(entries) => Job::ResumeInterrupted(entries),
+        Some((entries, skipped)) => Job::ResumeInterrupted(entries, skipped),
         None => Job::RestoreTabs,
     })
 }
@@ -2546,6 +2628,7 @@ mod tests {
             project: "shop".to_owned(),
             cwd: PathBuf::from(cwd),
             started_at: 1_000_000,
+            interrupted_at: 0,
         }
     }
 
@@ -2572,6 +2655,64 @@ mod tests {
                 note: crate::index::Note::default(),
             })
             .collect()
+    }
+
+    /// 被中断之后在别处（桌面端、别的终端）接着做过的：不列进「被中断」组，请守护进程移出，只请求一次；
+    /// 没接着做过的照常列出。旧版守护进程的记录没有被中断时刻：用 `interrupted.json` 的修改时间，也没有就不判。
+    #[test]
+    fn resumed_elsewhere_leaves_interrupted_group_and_is_dismissed_once() {
+        let t0 = 2_000_000;
+        let mut app = App::new(PathBuf::from("/h"), PathBuf::from("/h"), Config::default());
+        app.set_entries(
+            Vendor::Codex,
+            entries(&[
+                session("busy", "/p/shop", t0 + 600),
+                session("idle", "/p/shop", t0 - 600),
+            ]),
+        );
+        let records: Vec<RunRecord> = ["busy", "idle"]
+            .into_iter()
+            .map(|id| RunRecord {
+                interrupted_at: t0,
+                ..record(id, Vendor::Codex, "/p/shop")
+            })
+            .collect();
+        let mut map: HashMap<SessionId, SessionId> = ["busy", "idle"]
+            .into_iter()
+            .map(|id| (SessionId::from(id), SessionId::from(id)))
+            .collect();
+        let now = at(t0 + 3600);
+        let idle_only = HashSet::from([SessionId::from("idle")]);
+
+        let mut asked = HashSet::new();
+        let (shown, dismiss) = split_resumed(&app, &map, &records, None, now, &mut asked);
+        assert_eq!(shown, idle_only);
+        assert_eq!(dismiss, [SessionId::from("busy")]);
+        // 守护进程还没拿掉时又刷新了一次：照样不列，不重复请求。
+        let (shown, dismiss) = split_resumed(&app, &map, &records, None, now, &mut asked);
+        assert_eq!(shown, idle_only);
+        assert!(dismiss.is_empty());
+        // 守护进程拿掉了：从「已请求」里清掉。
+        map.remove(&SessionId::from("busy"));
+        split_resumed(&app, &map, &records, None, now, &mut asked);
+        assert!(asked.is_empty());
+        map.insert(SessionId::from("busy"), SessionId::from("busy"));
+
+        // 旧版守护进程写的（没有被中断时刻）：取不到文件时间就不判，照常列着。
+        let old: Vec<RunRecord> = records
+            .iter()
+            .map(|r| RunRecord {
+                interrupted_at: 0,
+                ..r.clone()
+            })
+            .collect();
+        let (shown, dismiss) = split_resumed(&app, &map, &old, None, now, &mut HashSet::new());
+        assert_eq!(shown.len(), 2);
+        assert!(dismiss.is_empty());
+        let (shown, dismiss) =
+            split_resumed(&app, &map, &old, Some(at(t0)), now, &mut HashSet::new());
+        assert_eq!(shown, idle_only);
+        assert_eq!(dismiss, [SessionId::from("busy")]);
     }
 
     #[test]
@@ -3263,7 +3404,7 @@ mod tests {
     fn restore_without_tabs_dispatches_nothing() {
         let note = restore_job(&Term::Other(None), None).err().unwrap();
         assert!(note.contains("逐条选中按 ⏎"), "{note}");
-        assert!(restore_job(&Term::Other(Some("tmux".to_owned())), Some(Vec::new())).is_err());
+        assert!(restore_job(&Term::Other(Some("tmux".to_owned())), Some((Vec::new(), 0))).is_err());
         assert!(matches!(
             restore_job(&Term::Ghostty, None),
             Ok(Job::RestoreTabs)
@@ -3324,20 +3465,23 @@ mod tests {
     #[test]
     fn resume_keeps_interrupted_record_until_the_cli_starts() {
         let dir = TestDir::short("resume");
-        let rec = RunRecord {
+        let mut rec = RunRecord {
             id: SessionId::from("p1"),
             vendor: Vendor::Pi,
             project: "demo".to_owned(),
             cwd: dir.to_path_buf(),
             started_at: 1,
+            interrupted_at: 0,
         };
         let records = host::interrupt::Records::from([(rec.id.clone(), rec.clone())]);
         host::interrupt::save(&host::interrupt::running_path(&dir), &records).unwrap();
         let w = worker_in(&dir, false);
-        assert_eq!(interrupted_list(&dir).unwrap(), vec![rec.clone()]);
+        let got = interrupted_list(&dir).unwrap();
+        rec.interrupted_at = got[0].interrupted_at;
+        assert_eq!(got, vec![rec.clone()]);
         lock(&w.ctx.interrupted).insert(rec.id.clone(), rec.id.clone());
 
-        let msg = w.resume_interrupted(&[pi_entry("p1", &dir)]).unwrap();
+        let msg = w.resume_interrupted(&[pi_entry("p1", &dir)], 0).unwrap();
         assert_eq!(msg, "已在 1 个新标签页接着做");
         // 标签页「开了」，但没有 attach 来、CLI 没起来：还在被中断里。
         assert_eq!(interrupted_list(&dir).unwrap(), vec![rec]);
@@ -3354,12 +3498,15 @@ mod tests {
             e
         };
         let msg = w
-            .resume_interrupted(&[
-                pi_entry("p1", &dir),
-                with(Vendor::Kimi, "session_k1"),
-                // 测试里没有 OpenCode 的库：认不出是 2.x，按 1.x 报要按回车。
-                with(Vendor::OpenCode, "ses_e113ed23fffeV2onlyAbCdEfGh"),
-            ])
+            .resume_interrupted(
+                &[
+                    pi_entry("p1", &dir),
+                    with(Vendor::Kimi, "session_k1"),
+                    // 测试里没有 OpenCode 的库：认不出是 2.x，按 1.x 报要按回车。
+                    with(Vendor::OpenCode, "ses_e113ed23fffeV2onlyAbCdEfGh"),
+                ],
+                0,
+            )
             .unwrap();
         assert_eq!(
             msg,
@@ -3437,24 +3584,33 @@ mod tests {
         use Delivery::{Manual, Sent, Typed};
         let fail = vec!["「修登录」开不了".to_owned()];
         assert_eq!(
-            resume_report(&[(Vendor::Claude, Sent)], &[]),
+            resume_report(&[(Vendor::Claude, Sent)], &[], 0),
             "已在 1 个新标签页接着做"
         );
         assert_eq!(
-            resume_report(&[(Vendor::Claude, Sent)], &fail),
+            resume_report(&[(Vendor::Claude, Sent)], &fail, 0),
             "接着做了 1 个，1 个没打开：「修登录」开不了"
         );
         assert_eq!(
-            resume_report(&[(Vendor::Kimi, Manual), (Vendor::Kimi, Manual)], &[]),
+            resume_report(&[(Vendor::Kimi, Manual), (Vendor::Kimi, Manual)], &[], 0),
             "开了 2 个新标签页：2 个带不进话、要自己输入（Kimi Code）"
         );
         assert_eq!(
-            resume_report(&[(Vendor::OpenCode, Typed)], &fail),
+            resume_report(&[(Vendor::OpenCode, Typed)], &fail, 0),
             "开了 1 个新标签页：1 个话已填好、要按回车（OpenCode），1 个没打开：「修登录」开不了"
         );
         assert_eq!(
-            resume_report(&[], &fail),
+            resume_report(&[], &fail, 0),
             "接着做了 0 个，1 个没打开：「修登录」开不了"
+        );
+        // ⇧R 跳过了正在别处用着的：结果后面补一句。
+        assert_eq!(
+            resume_report(&[(Vendor::Claude, Sent)], &[], 2),
+            "已在 1 个新标签页接着做，跳过 2 条别处在用的"
+        );
+        assert_eq!(
+            resume_report(&[(Vendor::Claude, Sent)], &fail, 1),
+            "接着做了 1 个，1 个没打开：「修登录」开不了，跳过 1 条别处在用的"
         );
     }
 }

@@ -48,7 +48,7 @@
 - 测试和截图不得把本机真实会话内容写进仓库；fixtures 一律手写脱敏样例。
 - 测试要落盘就用 `TestDir`（`tests/test_dir`，用完、断言失败都删；集成测试 `mod test_dir;`，单元测试 `use crate::test_dir::TestDir;`），不自己拿 `temp_dir()` 建目录，`tests/temp_dirs.rs` 会扫。放 socket 的用 `TestDir::short`；要里面的路径用 `.at(…)`；起的子进程、守护进程先停再删。
 - 自动跑的任务不做会在屏幕上弹窗或开窗口的真机测试（开 Ghostty/Kaku/iTerm2 标签页、系统通知、全局热键、登录项、AppleScript 自动化）：用单测和假实现覆盖，真机项写进 `docs/TEST-MATRIX.md`，由人在真机上测。
-- 界面颜色、快捷键以方案「界面」一节为准，颜色集中在 `src/ui/theme.rs`。
+- 界面样式以 `docs/specs/2026-12-14-ui-ruled.md`（刻度线样式）为准，快捷键和行为以方案 `huitai-v1.md`「界面」一节为准；颜色集中在 `src/ui/theme.rs`。
 - 官网顶栏是吸顶的浮动玻璃条，玻璃只给顶栏；系统设了减少透明效果时不加载玻璃、顶栏不透明。
 - 改了 sources 的解析结果（`Session` 任何字段、预览或正文的取法）就把该家解析版本加一（`src/core/vendor.rs` 的 `VENDORS` 表里的 `parse_version`），否则旧缓存里没变的文件永远是旧结果。
 - socket 协议（`src/host/protocol.rs`）和 `running.json` 里的字段只加不改，新字段带 `#[serde(default)]`；协议有不兼容的改动才把 `PROTOCOL` 加一，新旧客户端和守护进程怎么相处见 DECISIONS.md「版本握手」。

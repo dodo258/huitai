@@ -1,5 +1,6 @@
 //! 渲染：顶栏一行、左列表、右预览、底栏一行，帮助页和设置页浮在上面。
-//! 不画面板边框，靠底色分区；选中行是淡底色加左侧强调色细条。
+//! 不画面板边框，靠底色分区；选中行是这家强调色的淡底色加左侧 `▌` 细条。
+//! 终端够高（[`ROOMY_HEIGHT`] 行起）时顶栏下空一行、表头、再空一行，展开的组前后各空一行；不够高时都不空，多看几条。
 
 use std::collections::HashSet;
 use std::time::SystemTime;
@@ -29,6 +30,7 @@ mod bottom_bar;
 mod list;
 mod overlays;
 mod preview;
+mod rule;
 mod top_bar;
 
 use board::board;
@@ -41,6 +43,8 @@ pub use top_bar::{QUOTA_ALERT, QUOTA_WARN, QuotaCut, reset_note, tokens};
 
 /// 窄于这个宽度只显示列表，不显示预览。
 const MIN_SPLIT_WIDTH: u16 = 80;
+/// 终端至少这么高才留白（表头上下、组和组之间各空一行）；矮了不空，保证一屏能看的条数。
+pub const ROOMY_HEIGHT: u16 = 24;
 /// 一条预览消息最多显示几行。
 const MESSAGE_LINES: usize = 8;
 /// 转圈先画成这个占位字符（私用区，宽一格，不会出现在正文里），一帧画完再换成此刻那一帧、记下位置：
@@ -49,7 +53,7 @@ pub const SPIN_MARK: char = '\u{E000}';
 
 struct Areas {
     top: Rect,
-    /// 列表的表头（项目 / 状态 / 后台 / 对话 / 最近）。
+    /// 列表的表头（项目 / 状态 / 最近）。
     list_head: Rect,
     list: Rect,
     /// 预览区的标题行（这块在显示什么）。
@@ -65,17 +69,20 @@ fn split(area: Rect) -> Areas {
         height: 1,
         ..area
     };
-    // 顶栏下面一行是表头带，再下面是列表和预览。
+    // 够高：顶栏下空一行、表头、再空一行，列表从第 4 行起；预览标题和表头同一行，正文紧接着。
+    // 矮：顶栏下面紧跟表头，再下面是列表和预览。
+    let gap = u16::from(area.height >= ROOMY_HEIGHT);
     let head = Rect {
-        y: area.y + 1,
-        height: area.height.saturating_sub(2).min(1),
+        y: area.y + 1 + gap,
+        height: area.height.saturating_sub(2 + gap).min(1),
         ..area
     };
-    let body = Rect {
-        y: area.y + 2,
-        height: area.height.saturating_sub(3),
+    let below = |skip: u16| Rect {
+        y: area.y + skip,
+        height: area.height.saturating_sub(skip + 1),
         ..area
     };
+    let body = below(2 + 2 * gap);
     if area.width < MIN_SPLIT_WIDTH {
         return Areas {
             top,
@@ -100,7 +107,7 @@ fn split(area: Rect) -> Areas {
         list_head: left(head),
         list: left(body),
         preview_head: Some(right(head)),
-        preview: Some(right(body)),
+        preview: Some(right(below(2 + gap))),
         bottom,
     }
 }
@@ -118,6 +125,7 @@ pub(super) fn between_bars(area: Rect) -> Rect {
 pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme) {
     let area = frame.area();
     let a = split(area);
+    app.areas.short = area.height < ROOMY_HEIGHT;
     app.areas.list = a.list;
     app.areas.preview = a.preview.unwrap_or_default();
     keep_visible(app, a.list.height);
@@ -132,6 +140,26 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme) {
         app.areas.list = Rect::default();
         app.areas.preview = Rect::default();
     } else {
+        // 表头上下空的那两行：左边列表底色，右边预览底色（预览正文从表头下一行起，自己会画）。
+        let mid = between_bars(area);
+        let list_w = a.list.width;
+        fill(
+            buf,
+            Rect {
+                width: list_w,
+                ..mid
+            },
+            theme.base,
+        );
+        fill(
+            buf,
+            Rect {
+                x: mid.x + list_w,
+                width: mid.width - list_w,
+                ..mid
+            },
+            theme.preview,
+        );
         list(buf, a.list_head, a.list, app, theme, accent);
         if let (Some(h), Some(p)) = (a.preview_head, a.preview) {
             preview_head(buf, h, app, theme);
@@ -188,17 +216,35 @@ pub fn respin(buf: &mut Buffer, cells: &[Position], frame: char) {
 
 fn keep_visible(app: &mut App, height: u16) {
     let h = usize::from(height.max(1));
-    // 有动态的对话占两行：选中的那条整条放得下为止往下挪。
+    // 有动态的对话占两行、组标题上面可能空一行：选中的那条整条放得下为止往下挪。
+    // 从哪一行画起，那一行上面就不空（[`App::gap_above`]），所以每试一个起点按那个起点算。
     let heights = app.line_heights();
+    let grouped = app.board.is_none() && app.search.as_ref().is_none_or(|s| s.query.is_empty());
+    let current = app.list().offset;
+    let gaps: Vec<(bool, bool)> = (0..heights.len())
+        .map(|i| {
+            if grouped {
+                (app.gap_above(i, current), app.gap_above(i, 0))
+            } else {
+                (false, false)
+            }
+        })
+        .collect();
     let fix = |sel: usize, off: &mut usize| {
         if sel < *off {
             *off = sel;
             return;
         }
         let lines = |off: usize| {
-            heights
-                .get(off..=sel)
-                .map_or(0, |r| r.iter().sum::<usize>())
+            let Some(rows) = heights.get(off..=sel) else {
+                return 0;
+            };
+            let natural: usize = rows
+                .iter()
+                .zip(&gaps[off..=sel])
+                .map(|(h, (now, any))| h - usize::from(*now) + usize::from(*any))
+                .sum();
+            natural - usize::from(gaps[off].1)
         };
         while *off < sel && lines(*off) > h {
             *off += 1;
@@ -337,12 +383,12 @@ pub(super) fn row_bg(
     if area.is_empty() || !(selected || flash.is_some()) {
         return;
     }
-    let base = if selected { t.select } else { t.base };
+    let base = if selected { t.selected(accent) } else { t.base };
     // 先快后慢地淡：刚停那一下最亮，尾巴拖长一点。
     let bg = flash.map_or(base, |(left, s)| mix(base, t.state(s), 0.35 * left * left));
     fill(buf, area, bg);
     if selected {
-        buf.set_string(area.x, area.y, "▎", fg(accent).bg(bg));
+        buf.set_string(area.x, area.y, "▌", fg(accent).bg(bg));
     }
 }
 pub(super) fn put_lines(buf: &mut Buffer, area: Rect, lines: Vec<Line<'static>>) {
@@ -354,6 +400,10 @@ pub(super) fn put_lines(buf: &mut Buffer, area: Rect, lines: Vec<Line<'static>>)
         };
         l.render_into(buf, r);
     }
+}
+/// 浮层里的分组标题：`── 名字 ──────`。额度面板在 `view` 外面，经这里用 [`rule::rule_line`]。
+pub(super) fn heading_rule(width: u16, name: Vec<Span<'static>>, line: Color) -> Line<'static> {
+    rule::rule_line(width, name, Vec::new(), line)
 }
 pub(super) fn centered(area: Rect, w: u16, h: u16) -> Rect {
     let w = w.min(area.width.saturating_sub(2));

@@ -30,9 +30,10 @@ pub struct VendorInfo {
     pub mark: char,
     /// 显示名。
     pub name: &'static str,
-    /// 强调色（深色终端），`0xRRGGBB`。
+    /// 强调色（深色终端），`0xRRGGBB`。在列表底色和这家的选中底色上都不低于 4.5:1，
+    /// 灰阶和状态字在这家的选中底色上也要过 4.5:1，所以特别亮的几家（Hermes、OpenCode、Antigravity）反而压了一点（`ui::theme` 的测试）。
     pub accent_dark: u32,
-    /// 强调色（浅色终端），压暗一档保证白底上的对比度。
+    /// 强调色（浅色终端），压暗到在浅灰底和选中底色上都不低于 4.5:1。
     pub accent_light: u32,
     /// CLI 认的数据目录环境变量；CLI 不认任何改目录的变量（Antigravity）是空串，那家的数据永远在默认位置。
     pub dir_env: &'static str,
@@ -66,8 +67,8 @@ pub const VENDORS: [VendorInfo; 9] = [
         key: "claude",
         mark: '✻',
         name: "Claude",
-        accent_dark: 0xd97757,
-        accent_light: 0xc0603f,
+        accent_dark: 0xee8a63,
+        accent_light: 0x964b31,
         dir_env: "CLAUDE_CONFIG_DIR",
         default_dir: ".claude",
         dir_env_is_home: false,
@@ -85,8 +86,8 @@ pub const VENDORS: [VendorInfo; 9] = [
         key: "codex",
         mark: '◎',
         name: "Codex",
-        accent_dark: 0x6e95e8,
-        accent_light: 0x3c6dd0,
+        accent_dark: 0x7ea4f0,
+        accent_light: 0x345eb3,
         dir_env: "CODEX_HOME",
         default_dir: ".codex",
         dir_env_is_home: false,
@@ -103,8 +104,8 @@ pub const VENDORS: [VendorInfo; 9] = [
         key: "pi",
         mark: 'π',
         name: "pi",
-        accent_dark: 0xa37fe6,
-        accent_light: 0x7b53c8,
+        accent_dark: 0xb18df4,
+        accent_light: 0x704cb6,
         dir_env: "PI_CODING_AGENT_DIR",
         default_dir: ".pi/agent",
         dir_env_is_home: false,
@@ -119,8 +120,8 @@ pub const VENDORS: [VendorInfo; 9] = [
         key: "hermes",
         mark: '☤',
         name: "Hermes",
-        accent_dark: 0xbfae3a,
-        accent_light: 0x766c12,
+        accent_dark: 0xb4a53f,
+        accent_light: 0x6b6210,
         dir_env: "HERMES_HOME",
         default_dir: ".hermes",
         dir_env_is_home: false,
@@ -137,8 +138,8 @@ pub const VENDORS: [VendorInfo; 9] = [
         // 方案里的 `◐` 和在跑的转圈撞，用 `K`。
         mark: 'K',
         name: "Kimi Code",
-        accent_dark: 0xe06c9f,
-        accent_light: 0xb03f72,
+        accent_dark: 0xee7aad,
+        accent_light: 0xa23a69,
         dir_env: "KIMI_CODE_HOME",
         default_dir: ".kimi-code",
         dir_env_is_home: false,
@@ -154,8 +155,8 @@ pub const VENDORS: [VendorInfo; 9] = [
         key: "gemini",
         mark: '✦',
         name: "Gemini",
-        accent_dark: 0x4f9fe0,
-        accent_light: 0x1f78b8,
+        accent_dark: 0x5cabec,
+        accent_light: 0x1a659b,
         // `GEMINI_CLI_HOME` 换的是家目录（上游 `utils/paths.ts` 的 `homedir()`），会话在它下面的 `.gemini/tmp`。
         // 数据目录取到 `tmp`：`~/.gemini` 别的工具也会建（Antigravity 的 `~/.gemini/antigravity`），用过 Gemini CLI 才有 `tmp`。
         dir_env: "GEMINI_CLI_HOME",
@@ -173,8 +174,8 @@ pub const VENDORS: [VendorInfo; 9] = [
         key: "opencode",
         mark: '⌬',
         name: "OpenCode",
-        accent_dark: 0x5fb3a1,
-        accent_light: 0x2b7a69,
+        accent_dark: 0x64b2a1,
+        accent_light: 0x266b5c,
         // OpenCode 认的是库文件（`OPENCODE_DB`），不是目录：这里存的就是库的路径。
         // 相对路径和 `XDG_DATA_HOME` 的规则见 `VendorDirs::new`。
         dir_env: "OPENCODE_DB",
@@ -196,8 +197,8 @@ pub const VENDORS: [VendorInfo; 9] = [
         key: "qwen",
         mark: 'Q',
         name: "Qwen Code",
-        accent_dark: 0xc57bdc,
-        accent_light: 0x8e44a8,
+        accent_dark: 0xd389ea,
+        accent_light: 0x8a42a3,
         // 不再支持（2026-11-23），见 `listed`。目录照 0.1.3 只看 `QWEN_HOME`：`VendorDirs::legacy` 要按旧版算旧标注的目录名。
         dir_env: "QWEN_HOME",
         default_dir: ".qwen",
@@ -213,8 +214,8 @@ pub const VENDORS: [VendorInfo; 9] = [
         key: "antigravity",
         mark: 'A',
         name: "Antigravity",
-        accent_dark: 0x8fbf4f,
-        accent_light: 0x557a1f,
+        accent_dark: 0x89b251,
+        accent_light: 0x4b6b1b,
         // 官方文档没写改数据目录的变量（https://antigravity.google/docs/cli/reference/），只认默认位置。
         // `agy` 写 `~/.gemini/antigravity-cli`；Antigravity App 的 `~/.gemini/antigravity` 自动认成第二个账号，见 `sources::accounts`。
         dir_env: "",

@@ -157,7 +157,7 @@ fn bottom_bar_follows_selection() {
     assert_eq!(app.selected_kind(), Selected::Running);
     let bar = bottom(&mut app);
     assert!(
-        bar.contains("⏎ 回到它   v 看全文   x 结束   ? 全部按键"),
+        bar.contains("⏎ 回到它    v 看全文    x 结束    ? 全部按键"),
         "{bar}"
     );
 
@@ -166,7 +166,7 @@ fn bottom_bar_follows_selection() {
     assert_eq!(app.selected_kind(), Selected::Stopped);
     let bar = bottom(&mut app);
     assert!(
-        bar.contains("⏎ 接着聊   v 看全文   e 改名   d 删除   ? 全部按键"),
+        bar.contains("⏎ 接着聊    v 看全文    e 改名    d 删除    ? 全部按键"),
         "{bar}"
     );
 
@@ -181,14 +181,14 @@ fn bottom_bar_follows_selection() {
     ));
     let bar = bottom(&mut app);
     assert!(
-        bar.contains("⏎ 进入   n 新对话   m 新项目   e 改名   ? 全部按键"),
+        bar.contains("⏎ 进入    n 新对话    m 新项目    e 改名    ? 全部按键"),
         "{bar}"
     );
     // → 展开后还停在组标题上，写「收起」（⏎ 会直接进到第一条对话）。
     app.key(key(KeyCode::Right));
     let bar = bottom(&mut app);
     assert!(
-        bar.contains("⏎ 收起   n 新对话   m 新项目   e 改名   ? 全部按键"),
+        bar.contains("⏎ 收起    n 新对话    m 新项目    e 改名    ? 全部按键"),
         "{bar}"
     );
 }
@@ -444,12 +444,12 @@ fn settings_toggle_auto_ascii_input() {
 fn menu_opens_below_the_clicked_row_and_keeps_its_left_edge() {
     let mut app = demo_app(Vendor::Claude);
     let y = line_of(&mut app, "结算页首屏加载慢");
-    // 第 12 格是「首」的后半格：菜单左边的宽字符要擦掉，不然盖住选中项的细条。
-    right_click(&mut app, 12, y);
+    // 标题从第 8 格起，第 15 格是「首」的后半格：菜单左边的宽字符要擦掉，不然盖住选中项的细条。
+    right_click(&mut app, 15, y);
     let buf = render(&mut app, W, H);
     let m = app.areas.menu;
     assert_eq!(m.y, y + 2, "上面留一行空，菜单框从被点那行的下一行开始");
-    assert_eq!(buf[(m.x, m.y)].symbol(), "▎", "选中的第一项左边有细条");
+    assert_eq!(buf[(m.x, m.y)].symbol(), "▌", "选中的第一项左边有细条");
     assert!(
         dump(&buf)
             .lines()

@@ -117,12 +117,30 @@ impl App {
                 return vec![Effect::ScanProjectsRoot(self.projects_root())];
             }
             // 有被中断的对话时 R 先接着做它们；没有才是恢复上次所有标签。
+            // 正在别处（桌面端、别的终端）用着的跳过：再起一个 CLI 会和它同写一个会话文件。
             Action::RestoreTabs => {
                 let stopped = self.interrupted_entries();
                 if stopped.is_empty() {
                     return vec![Effect::RestoreTabs];
                 }
-                return vec![Effect::ResumeInterrupted(stopped)];
+                let total = stopped.len();
+                let entries: Vec<Entry> =
+                    stopped.into_iter().filter(|e| !self.elsewhere(e)).collect();
+                let skipped = total - entries.len();
+                if entries.is_empty() {
+                    self.status = Some(format!(
+                        "跳过 {skipped} 条：它们正在别处（桌面端或别的终端）用着，不再重开一份"
+                    ));
+                    return Vec::new();
+                }
+                return vec![Effect::ResumeInterrupted { entries, skipped }];
+            }
+            Action::RestoreHint => {
+                self.status = Some(if self.interrupted_entries().is_empty() {
+                    "⇧R 是恢复上次的标签页".to_owned()
+                } else {
+                    "全部接着做按 ⇧R".to_owned()
+                });
             }
             Action::Rename if self.selected_entry().is_none() => self.ask_rename_project(),
             Action::Archive if self.selected_entry().is_none() => return self.archive_project(),

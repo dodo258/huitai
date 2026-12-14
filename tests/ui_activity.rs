@@ -89,7 +89,10 @@ fn preview_head_and_plan_block_follow_the_state() {
     let text = dump(&render(&mut app, W, H));
     // 选中在跑的 shop 那条：标题行写跑了多久，消息上面是计划块（Codex 样式）。
     assert!(
-        text.lines().nth(1).unwrap().contains("在跑 · 4 分 12 秒"),
+        text.lines()
+            .nth(STATE)
+            .unwrap()
+            .contains("◐ 在跑 · 4 分 12 秒"),
         "{text}"
     );
     // 计划块在右边预览栏，整行找（`line_of` 只看左边那栏）。
@@ -106,7 +109,10 @@ fn preview_head_and_plan_block_follow_the_state() {
     load_preview(&mut app);
     let text = dump(&render(&mut app, W, H));
     assert!(
-        text.lines().nth(1).unwrap().contains("做完 · 用时 6 分钟"),
+        text.lines()
+            .nth(STATE)
+            .unwrap()
+            .contains("做完 · 用时 6 分钟"),
         "{text}"
     );
     assert!(!text.contains("计划 "), "没有计划就不画计划块");
@@ -118,54 +124,68 @@ fn preview_head_and_plan_block_follow_the_state() {
     let text = dump(&render(&mut app, W, H));
     assert!(
         text.lines()
-            .nth(1)
+            .nth(STATE)
             .unwrap()
             .contains("等你回复 · 1 小时 35 分"),
         "{text}"
     );
 }
 
-/// 预览右边那栏（列表那栏会有「等回复」「待读」这些短词）。
+/// 预览标题那一行：和列表表头同一行，够高的终端上在顶栏下空一行之后。
+const HEAD: usize = 2;
+/// 预览的状态行：标题下面空一行（表头下的空行），再是「路径 · 分支」，然后就是它。
+const STATE: usize = HEAD + 2;
+
+/// 预览右边那栏（列表那栏会有「等回复」「待读」这些短词）：从第 76 格起，中文按两格算。
 fn preview_col(line: &str) -> String {
-    line.chars().skip(76).collect()
+    let mut col = 0;
+    line.chars()
+        .skip_while(|c| {
+            col += unicode_width::UnicodeWidthChar::width(*c).unwrap_or(0);
+            col <= 76
+        })
+        .collect()
 }
 
-/// 预览最上面一行在跑 / 等你回复 / 做完的文字不变；下面的元信息行不再重复状态，
-/// 时间写「最近活跃」；标题行不写状态的（已停）元信息行照旧写状态灯。
+/// 预览顶上依次是：标题行写对话标题，正文第一行「路径 · 分支」，第二行是状态行（在跑、做完、等你回复、已停各写各的），
+/// 不再有「你发了 N 条 · 最近活跃」那行。
 #[test]
-fn meta_line_leaves_the_state_to_the_head_line() {
+fn preview_top_is_title_then_path_then_state() {
     let mut app = app_with_moments(Vendor::Claude);
     let shown = |app: &mut App, id: &str| {
         select_id(app, id);
         load_preview(app);
-        dump(&render(app, W, H))
+        let text = dump(&render(app, W, H));
+        let lines: Vec<String> = text.lines().map(preview_col).collect();
+        (text, lines)
     };
-    let meta_of = |text: &str| {
-        text.lines()
-            .map(preview_col)
-            .find(|l| l.contains("最近活跃"))
-            .unwrap_or_else(|| panic!("没有元信息行：\n{text}"))
+    let check = |(text, lines): (String, Vec<String>), title: &str, path: &str, state: &str| {
+        assert_eq!(lines[HEAD].trim(), title, "{text}");
+        assert_eq!(lines[HEAD + 1].trim(), path, "{text}");
+        assert!(lines[STATE].trim().starts_with(state), "{text}");
+        assert!(
+            !text.contains("最近活跃") && !text.contains("你发了"),
+            "{text}"
+        );
     };
-    let check = |text: &str, head: &str, word: &str| {
-        assert!(text.lines().nth(1).unwrap().ends_with(head), "{text}");
-        let meta = meta_of(text);
-        assert!(!meta.contains(word), "{meta}");
-        assert!(!meta.contains("条消息"), "{meta}");
-    };
-    check(&shown(&mut app, "c-shop-1"), "在跑 · 4 分 12 秒", "在跑");
-    check(&shown(&mut app, "c-shop-2"), "做完 · 用时 6 分钟", "做完");
-
-    let text = shown(&mut app, "c-shop-3");
-    assert!(text.lines().nth(1).unwrap().ends_with("对话预览"), "{text}");
-    assert!(
-        meta_of(&text).contains("你发了 57 条 · 最近活跃 昨天 · ○ 已停"),
-        "{text}"
+    let shop = "~/projects/shop · fix/checkout";
+    check(
+        shown(&mut app, "c-shop-1"),
+        "购物车结算按钮点了没反应",
+        shop,
+        "◐ 在跑 · 4 分 12 秒",
+    );
+    check(
+        shown(&mut app, "c-shop-3"),
+        "结算页首屏加载慢，查一下原因",
+        "~/projects/shop",
+        "○ 已停",
     );
 
     app.key(key(KeyCode::Down));
     app.key(key(KeyCode::Enter)); // 展开 blog
-    let text = shown(&mut app, "c-blog-1");
-    check(&text, "等你回复 · 1 小时 35 分", "等你");
+    let (text, lines) = shown(&mut app, "c-blog-1");
+    assert!(lines[STATE].contains("等你回复 · 1 小时 35 分"), "{text}");
 }
 
 /// 计划三态 ✓ / ▸ / □。高窗口展开；矮窗口里展开会让实时画面不足 4 行时收成一行「计划 2/5 · ▸ 当前步骤」，
@@ -177,7 +197,7 @@ fn plan_collapses_to_one_line_in_short_windows() {
     let head = "在跑 · 4 分 12 秒 · 此刻的画面";
 
     let tall = dump(&render(&mut app, W, 34));
-    assert!(tall.lines().nth(1).unwrap().ends_with(head), "{tall}");
+    assert!(tall.lines().nth(STATE).unwrap().ends_with(head), "{tall}");
     for step in ["✓ 找到结算按钮被禁用的原因", "▸ 跑 e2e 测试", "□ 看移动端"]
     {
         assert!(tall.contains(step), "{step}\n{tall}");
@@ -185,8 +205,9 @@ fn plan_collapses_to_one_line_in_short_windows() {
     assert!(!tall.contains("计划 2/5 ·"), "{tall}");
     assert_snapshot("plan-tall", &tall);
 
-    let short = dump(&render(&mut app, W, 18));
-    assert!(short.lines().nth(1).unwrap().ends_with(head), "{short}");
+    let short = dump(&render(&mut app, W, 16));
+    // 16 行不到 24，不留空行：标题行紧贴顶栏（第 1 行），状态行在第 3 行。
+    assert!(short.lines().nth(3).unwrap().ends_with(head), "{short}");
     assert!(short.contains("计划 2/5 · ▸ 跑 e2e 测试"), "{short}");
     assert!(!short.contains("找到结算按钮被禁用的原因"), "{short}");
     assert!(short.contains("Running…"), "{short}");
@@ -236,7 +257,7 @@ fn failed_is_its_own_red_state() {
     assert_eq!(red(row, "✗"), Some(Theme::DARK.alert()));
     assert_eq!(red(row + 1, "失"), Some(Theme::DARK.alert()));
     assert!(
-        text.lines().nth(1).unwrap().contains("失败 · 被打断"),
+        text.lines().nth(STATE).unwrap().contains("失败 · 被打断"),
         "{text}"
     );
     assert_snapshot("activity-failed", &text);
@@ -264,12 +285,17 @@ fn board_orders_input_then_failed_then_done_then_running() {
     let text = dump(&render(&mut app, W, H));
     let lines: Vec<&str> = text.lines().collect();
     // 汇总里同样两行一条。
+    let top = usize::from(app.areas.list.y);
     assert!(
-        lines[3].contains("RSS 加好了，要不要把订阅链接放到页脚？"),
+        lines[top + 1].contains("RSS 加好了，要不要把订阅链接放到页脚？"),
         "{}",
-        lines[3]
+        lines[top + 1]
     );
-    assert!(lines[5].contains("失败 · 被打断"), "{}", lines[5]);
+    assert!(
+        lines[top + 3].contains("失败 · 被打断"),
+        "{}",
+        lines[top + 3]
+    );
     assert_snapshot("activity-board", &text);
 }
 

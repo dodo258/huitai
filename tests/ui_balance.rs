@@ -334,7 +334,8 @@ fn pi_top_bar_shows_default_provider_balance() {
     assert!(top.contains("token"), "{top}");
 }
 
-/// 默认 provider 有两个额度窗口：132 列、120 列别家都写短名，进度条先去掉，两个窗口的百分比都在。
+/// 默认 provider 有两个额度窗口：132 列、120 列别家都写短名；和 Claude、Codex 一样，第二个窗口比刻度条先让出来
+/// （132 列两个窗口带刻度条都放得下，120 列只留第一个）。
 #[test]
 fn pi_balance_bars_give_way_to_tab_names() {
     let mut app = app_with_balance(Vendor::Pi);
@@ -350,15 +351,37 @@ fn pi_balance_bars_give_way_to_tab_names() {
             b.value = windows.clone();
         }
     }
-    for w in [132, 120] {
+    for (w, last) in [(132, "周 ▮▮▮╍╍╍╍╍╍╍ 31%"), (120, "5 小时 ▮▮▮▮▮▮▮▮╍╍ 83%")]
+    {
         let text = dump(&render(&mut app, w, H));
         let top = text.lines().next().unwrap();
         assert!(
-            top.contains("Claude │ Codex │ π pi │ Hermes │ Kimi │ Gemini │ OpenCode │ Antigravity"),
+            top.contains("Claude Codex  π pi  Hermes Kimi Gemini OpenCode Antigravity"),
             "{w} 列：{top}"
         );
-        assert!(top.ends_with("额度 5 小时 83%   周 31%"), "{w} 列：{top}");
-        assert!(top.contains("◐3") && top.contains("◆3"), "{w} 列：{top}");
+        assert!(
+            top.contains("5 小时") && top.contains("83%") && top.ends_with(last),
+            "{w} 列：{top}"
+        );
+        assert!(top.contains("◆3"), "{w} 列：{top}");
+    }
+}
+
+/// 窄屏顶栏和 Claude、Codex 一样只写一个百分比：pi 默认服务是 Kimi Code、两个窗口 83% 和 31%，
+/// 40 列时不写窗口名、不写第二个窗口，「83%」放得下就留着。
+#[test]
+fn pi_narrow_top_bar_shows_one_percent() {
+    let mut app = app_with_balance(Vendor::Pi);
+    app.balance.as_mut().unwrap().defaults =
+        vec![((Vendor::Pi, String::new()), Provider::KimiCode)];
+    for w in [50, 40] {
+        let text = dump(&render(&mut app, w, 24));
+        let top = text.lines().next().unwrap();
+        assert!(top.contains("◆3") && top.ends_with("83%"), "{w} 列：{top}");
+        assert!(
+            !top.contains("5 小时") && !top.contains("31%"),
+            "{w} 列：{top}"
+        );
     }
 }
 
@@ -431,7 +454,7 @@ fn openrouter_zero_limit_is_used_up_not_unlimited() {
     );
     let (text, filled) = top_of(v);
     assert!(!text.contains("不限额"), "{text}");
-    assert_eq!(filled, 8, "满格：{text}");
+    assert_eq!(filled, 10, "满格：{text}");
 
     let unlimited = credit(3.0, None, None);
     assert!(huitai::ui::balance::plain(&unlimited).contains("不限额"));

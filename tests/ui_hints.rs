@@ -75,7 +75,7 @@ fn new_project_key_is_offered_on_project_groups() {
     let narrow = dump(&render(&mut app, 80, 24));
     let narrow = narrow.lines().last().unwrap_or_default();
     assert!(
-        narrow.contains("m 新项目") && narrow.contains("路径："),
+        narrow.contains("m 新项目") && narrow.contains("~/projects/shop"),
         "{narrow}"
     );
     let item = huitai::ui::keys::menu(app.selected_kind())

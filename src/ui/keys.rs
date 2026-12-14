@@ -33,6 +33,8 @@ pub enum Action {
     New,
     NewElsewhere,
     RestoreTabs,
+    /// 小写 r：不做事，底栏提示要按 ⇧R。
+    RestoreHint,
     /// 把选中对话的恢复命令复制到剪贴板。
     CopyResume,
     Rename,
@@ -119,6 +121,7 @@ pub fn action_for(key: KeyEvent) -> Option<Action> {
         // m 是新建项目；N 是 v0.1.0 的老键，留着兼容，界面上不再提示。
         KeyCode::Char('m' | 'N') => Action::NewElsewhere,
         KeyCode::Char('R') => Action::RestoreTabs,
+        KeyCode::Char('r') => Action::RestoreHint,
         KeyCode::Char('c') => Action::CopyResume,
         KeyCode::Char('e') => Action::Rename,
         KeyCode::Char('p') => Action::Pin,

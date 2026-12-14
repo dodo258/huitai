@@ -405,7 +405,7 @@ fn new_row_on_empty_input_says_how_and_enter_keeps_prompt() {
     let lines: Vec<&str> = text.lines().collect();
     let at = lines.iter().position(|l| l.contains('＋')).expect("新建行");
     assert!(lines[at - 1].contains("目录"), "{text}");
-    assert!(lines[at].starts_with("▎"), "没选候选就停在这行：{text}");
+    assert!(lines[at].starts_with("▌"), "没选候选就停在这行：{text}");
     assert!(app.key(key(KeyCode::Enter)).is_empty());
     assert!(matches!(app.prompt, Some(Prompt::NewDir { .. })));
     // 只敲了空格也算没输。
@@ -490,11 +490,11 @@ fn enter_on_new_row_after_arrows_uses_typed_text() {
     assert_eq!(picker(&app).picked, Some(0));
     let row = new_row(&mut app, 120, 30);
     assert!(
-        row.contains("＋ 新建") && !row.starts_with('▎'),
+        row.contains("＋ 新建") && !row.starts_with('▌'),
         "选了候选，新建行还在但不高亮：{row}"
     );
     app.key(key(KeyCode::Up));
-    assert!(new_row(&mut app, 120, 30).starts_with('▎'));
+    assert!(new_row(&mut app, 120, 30).starts_with('▌'));
     assert!(app.key(key(KeyCode::Enter)).is_empty());
     assert_eq!(
         app.prompt,
@@ -565,7 +565,7 @@ fn new_row_stays_on_narrow_and_short_windows() {
         let last = all.last().unwrap();
         assert!(
             text.lines()
-                .any(|l| l.starts_with('▎') && l.contains(last.as_str())),
+                .any(|l| l.starts_with('▌') && l.contains(last.as_str())),
             "{h} 行看不到选中的 {last}：{text}"
         );
     }
@@ -615,7 +615,7 @@ fn keys_row_never_hides_the_picked_candidate() {
             assert_eq!(text.contains("Tab 补全"), h >= 7, "{h} 行：{text}");
             assert!(
                 text.lines()
-                    .any(|l| l.starts_with('▎') && l.contains(want.as_str())),
+                    .any(|l| l.starts_with('▌') && l.contains(want.as_str())),
                 "{h} 行看不到选中的 {want}：{text}"
             );
         }

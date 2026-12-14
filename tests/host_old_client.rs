@@ -145,6 +145,7 @@ fn record(id: &str, vendor: Vendor) -> RunRecord {
         project: "proj".to_owned(),
         cwd: PathBuf::from("/tmp"),
         started_at: 1,
+        interrupted_at: 0,
     }
 }
 

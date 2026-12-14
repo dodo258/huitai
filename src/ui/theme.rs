@@ -1,15 +1,15 @@
-//! 界面颜色，全部集中在这里。深色值取自方案「界面」节；浅色是同一套角色的对应值。
+//! 界面颜色，全部集中在这里。色值照 `docs/specs/2026-12-14-ui-ruled.md`（刻度线样式）。
 //! 强调色一次只用一个，随当前标签（厂商）切换。
 //!
 //! 颜色按角色分，同一个颜色只表示一类东西：
-//! - 这家的强调色（Claude 橙、Codex 蓝、pi 紫、Hermes 黄铜、OpenCode 青绿、Antigravity 黄绿，色值在 `core::vendor` 的表里）：能按的——印章、选中细条、序号、按键提示；项目名带三成。
-//!   顶栏标签照 gitui、ratatui Tabs：不垫底色，标签之间淡竖线，当前这家强调色加粗加下划线；底色只给印章。
-//! - 状态色只给状态灯和状态计数：在跑绿、等你黄、刚做完青、别处柔绿、已停灰。青色不用蓝，免得和 Codex 的蓝混。
-//! - 红色只给快用完的额度和出错。
-//! - 其余是灰阶：标题、正文、次要（表头、组名以外的说明）、暗字（时间、路径、账号名、动态行）。
-//!   四级灰阶在底色、选中底色、栏底色、预览底色和展开组的垫色上对比度都不低于 4.5:1（WCAG AA），
-//!   相邻两级至少差 1.2 倍，主次靠亮度梯度和粗细分，不靠把暗字压到看不清（测试 `grays_readable_and_ordered`）。
-//! - 当字用的状态色（在跑、等你、别处）在底色、选中底色、栏底色、预览底色上同样不低于 4.5:1（测试 `state_words_readable`）。
+//! - 这家的强调色（色值在 `core::vendor` 的表里）：能按的 / 你在哪——当前厂商标签实块、刻度线、序号、
+//!   选中行的细条和底色、底栏按键、预览里 AI 的名字、额度刻度条。刻度线和选中底色由强调色派生（[`Theme::rule`]、[`Theme::selected`]）。
+//! - 状态色只给状态：在跑绿、等你黄、待读青、别处柔绿、已停灰。
+//! - 红色只给出错，以及上下文、额度快用完。
+//! - 其余是灰阶：标题、正文、次要、暗字四级。
+//!   四级灰阶在底色、栏底色、预览底色和每家的选中底色上对比度都不低于 4.5:1（WCAG AA），
+//!   相邻两级至少差 1.2 倍（测试 `grays_readable_and_ordered`）；强调色同样（测试 `accents_readable`）。
+//! - 当字用的状态色（在跑、等你、别处）在这些底色上同样不低于 4.5:1（测试 `state_words_readable`）。
 //!   已停是故意压暗的灯，不算。
 
 use std::io::{self, Read, Write};
@@ -30,8 +30,6 @@ pub struct Theme {
     pub bar: Color,
     /// 预览区底色。
     pub preview: Color,
-    /// 选中行的淡底色。
-    pub select: Color,
     /// 正文。
     pub text: Color,
     /// 标题。
@@ -56,39 +54,38 @@ const fn rgb(hex: u32) -> Color {
 
 impl Theme {
     pub const DARK: Theme = Theme {
-        base: rgb(0x17181c),
-        bar: rgb(0x1d1e23),
-        preview: rgb(0x131417),
-        select: rgb(0x24262c),
-        text: rgb(0xc4c2b9),
-        title: rgb(0xf2efe7),
-        muted: rgb(0xaaa79f),
-        faint: rgb(0x918e86),
+        base: rgb(0x131316),
+        bar: rgb(0x1b1b1f),
+        preview: rgb(0x18181c),
+        text: rgb(0xe4e1da),
+        title: rgb(0xfaf8f3),
+        muted: rgb(0xb9b5ad),
+        faint: rgb(0x94908a),
         light: false,
-        running: rgb(0x78c98f),
-        waiting: rgb(0xe8b85a),
-        done: rgb(0x5ec4d6),
-        stopped: rgb(0x4d4b46),
-        elsewhere: rgb(0x5c9a6c),
-        alert: rgb(0xe5534b),
+        running: rgb(0x7ddc9a),
+        waiting: rgb(0xffcc4d),
+        done: rgb(0x62d2e3),
+        stopped: rgb(0x6c6963),
+        elsewhere: rgb(0x8fc79e),
+        alert: rgb(0xff6b5e),
     };
 
-    /// 浅色终端：中性灰底（不用奶油色），强调色压暗一档保证白底上的对比度。
+    /// 浅色终端：中性浅灰底（不用奶油色）。在跑、等你、别处三个字色比方案的值再压暗 3%–4%：
+    /// 选中底色带了强调色，方案原值在上面只有 4.3:1 左右，过不了 `state_words_readable`。
     pub const LIGHT: Theme = Theme {
-        base: rgb(0xf4f4f2),
-        bar: rgb(0xe9e9e6),
-        preview: rgb(0xfbfbfa),
-        select: rgb(0xe2e1dc),
-        text: rgb(0x302f2c),
-        title: rgb(0x141518),
-        muted: rgb(0x4b4a45),
-        faint: rgb(0x64625c),
+        base: rgb(0xf7f6f3),
+        bar: rgb(0xecebe7),
+        preview: rgb(0xfbfbf9),
+        text: rgb(0x2b2a27),
+        title: rgb(0x121212),
+        muted: rgb(0x4a4843),
+        faint: rgb(0x5f5c56),
         light: true,
-        running: rgb(0x166e38),
-        waiting: rgb(0x815800),
-        done: rgb(0x16808f),
-        stopped: rgb(0xb5b2aa),
-        elsewhere: rgb(0x466b4f),
+        running: rgb(0x166e3a),
+        waiting: rgb(0x865700),
+        done: rgb(0x0f7a88),
+        stopped: rgb(0xa9a59d),
+        elsewhere: rgb(0x3d6b4a),
         alert: rgb(0xc23a2f),
     };
 
@@ -116,9 +113,28 @@ impl Theme {
         mix(color, self.bar, 0.6)
     }
 
-    /// 展开的组标题整行垫的底色：列表底色带一点这家的强调色，深浅色下都看得出，又和选中行的中性灰分得开。
-    pub fn band(&self, accent: Color) -> Color {
-        mix(self.base, accent, 0.10)
+    /// 刻度线（展开的组标题、浮层分组标题那根横线）：列表底色往这家强调色走过一半多。
+    pub fn rule(&self, accent: Color) -> Color {
+        mix(self.base, accent, 0.55)
+    }
+
+    /// 选中行的底色：列表底色带一点这家的强调色，切厂商时跟着换。
+    pub fn selected(&self, accent: Color) -> Color {
+        mix(self.base, accent, 0.16)
+    }
+
+    /// 被中断组的刻度线：用等你的黄。
+    pub fn rule_interrupted(&self) -> Color {
+        mix(self.base, self.waiting, 0.45)
+    }
+
+    /// 当前厂商标签实块（强调色底）上的字：深色是 `#141414`；浅色那套的强调色压得深，字用浅的才读得清。
+    pub fn on_accent(&self) -> Color {
+        if self.light {
+            rgb(0xfaf8f3)
+        } else {
+            rgb(0x141414)
+        }
     }
 
     /// 别处在用（桌面端、别的终端里活着的对话）：比「在跑」柔一档的绿，看得出活着，又和会话台自己托管的分开。
@@ -430,8 +446,8 @@ mod tests {
     #[test]
     fn grays_readable_and_ordered() {
         for t in [Theme::DARK, Theme::LIGHT] {
-            let mut grounds = vec![t.base, t.select, t.bar, t.preview];
-            grounds.extend(Vendor::ALL.map(|v| t.band(t.accent(v))));
+            let mut grounds = vec![t.base, t.bar, t.preview];
+            grounds.extend(Vendor::ALL.map(|v| t.selected(t.accent(v))));
             let levels = [t.title, t.text, t.muted, t.faint];
             for bg in &grounds {
                 for fg in levels {
@@ -460,7 +476,9 @@ mod tests {
                 t.state(SessionState::Waiting),
                 t.elsewhere(),
             ];
-            for bg in [t.bar, t.base, t.select, t.preview] {
+            let mut grounds = vec![t.bar, t.base, t.preview];
+            grounds.extend(Vendor::ALL.map(|v| t.selected(t.accent(v))));
+            for bg in grounds {
                 for fg in words {
                     let c = contrast(fg, bg);
                     assert!(c >= 4.5, "{fg:?} 在 {bg:?} 上只有 {c:.2}:1");
@@ -469,15 +487,49 @@ mod tests {
         }
     }
 
+    /// 强调色会当字用（序号、底栏按键、AI 的名字），在列表底色和这家的选中底色上都要读得清；
+    /// 当前厂商标签实块上的字在强调色上也一样。
+    #[test]
+    fn accents_readable() {
+        for t in [Theme::DARK, Theme::LIGHT] {
+            for v in Vendor::ALL {
+                let a = t.accent(v);
+                for bg in [t.base, t.selected(a)] {
+                    let c = contrast(a, bg);
+                    assert!(c >= 4.5, "{v:?} 的 {a:?} 在 {bg:?} 上只有 {c:.2}:1");
+                }
+                let c = contrast(t.on_accent(), a);
+                assert!(c >= 4.5, "{v:?} 标签实块上的字只有 {c:.2}:1");
+            }
+        }
+    }
+
+    #[test]
+    fn derived_colors_follow_the_spec() {
+        let t = Theme::DARK;
+        let claude = t.accent(Vendor::Claude);
+        assert_eq!(t.rule(claude), mix(t.base, claude, 0.55));
+        assert_eq!(t.selected(claude), mix(t.base, claude, 0.16));
+        assert_eq!(
+            t.rule_interrupted(),
+            mix(t.base, t.state(SessionState::Waiting), 0.45)
+        );
+        assert_eq!(t.on_accent(), Color::Rgb(0x14, 0x14, 0x14));
+        // 切厂商，派生色跟着换。
+        let codex = t.accent(Vendor::Codex);
+        assert_ne!(t.rule(claude), t.rule(codex));
+        assert_ne!(t.selected(claude), t.selected(codex));
+    }
+
     #[test]
     fn accents_differ_per_vendor() {
         let t = Theme::DARK;
         assert_ne!(t.accent(Vendor::Claude), t.accent(Vendor::Codex));
-        assert_eq!(t.accent(Vendor::Claude), Color::Rgb(0xd9, 0x77, 0x57));
+        assert_eq!(t.accent(Vendor::Claude), Color::Rgb(0xee, 0x8a, 0x63));
+        assert_eq!(t.accent(Vendor::Codex), Color::Rgb(0x7e, 0xa4, 0xf0));
         assert_eq!(
             Theme::LIGHT.accent(Vendor::Claude),
-            Color::Rgb(0xc0, 0x60, 0x3f)
+            Color::Rgb(0x96, 0x4b, 0x31)
         );
-        assert_eq!(t.accent(Vendor::Hermes), Color::Rgb(0xbf, 0xae, 0x3a));
     }
 }

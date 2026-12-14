@@ -1,10 +1,10 @@
-  会话台  ◐3 ◆3   Claude │ Codex │ π pi │ Hermes │ Kimi │ Gemini │ OpenCode │ Antigravity      额度 今天 123.5 万 token
-    项目                                                   对话       最近    项目概览
-1 ▸ blog                                                      2  12 分钟前
-                                                                              blog
+ 会话台 Claude Codex  π pi  Hermes Kimi Gemini OpenCode Antigravity                    ◆3 待处理    今天 123.5 万 token
+
+    项目                                                 状态         最近    项目概览
+
+▌1  ▸ blog  2 条                                                 12 分钟前    blog
                                                                               ~/projects/blog
                                                                               2 条对话 · 最近 12 分钟前
-
 
 
 
@@ -27,4 +27,4 @@
                                                                               e  改项目显示名
                                                                               a  整组归档
 
- ⏎ 进入   n 新对话   m 新项目   e 改名   ? 全部按键                                               路径：~/projects/blog
+ ⏎ 进入    n 新对话    m 新项目    e 改名    ? 全部按键                                           路径：~/projects/blog

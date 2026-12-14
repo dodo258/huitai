@@ -35,7 +35,9 @@ const SIZES: &[(u16, u16)] = &[
     (10, 2),
     (20, 5),
     (40, 12),
+    (80, 23),
     (80, 24),
+    (50, 24),
     (120, 40),
     (500, 60),
     (1000, 8),
@@ -332,6 +334,21 @@ fn run_fuzz(seed: u64, steps: usize) {
             .unwrap_or_else(|e| panic!("种子 {seed} 第 {step} 步画不出来：{e}"));
         assert_eq!(term.backend().buffer().area.width, size.0);
         assert_clean(&term, step, seed);
+        // 版面：够高（24 行起）表头上下各空一行、列表从第 4 行起，矮了从第 2 行起；列表不压到底栏。
+        let list = app.areas.list;
+        if list.height > 0 {
+            let roomy = size.1 >= view::ROOMY_HEIGHT;
+            assert_eq!(app.roomy(), roomy, "种子 {seed} 第 {step} 步");
+            assert_eq!(
+                list.y,
+                if roomy { 4 } else { 2 },
+                "种子 {seed} 第 {step} 步"
+            );
+            assert!(
+                list.bottom() < size.1,
+                "种子 {seed} 第 {step} 步：列表压到底栏"
+            );
+        }
         if app.quit {
             app.quit = false;
         }

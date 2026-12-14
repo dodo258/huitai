@@ -49,7 +49,7 @@ fn light_fg(app: &mut App) -> Color {
     light_and_word_fg(app).0
 }
 
-/// 状态灯和灯后短词（「待读」「等回复」的第一个字）的颜色。
+/// 状态灯和状态列短词（「待读」「等回复」的第一个字）的颜色。
 fn light_and_word_fg(app: &mut App) -> (Color, Color) {
     let title = app
         .list()
@@ -73,8 +73,11 @@ fn light_and_word_fg(app: &mut App) -> (Color, Color) {
     let x = (0..W * 3 / 5)
         .find(|&x| matches!(buf[(x, y)].symbol(), "✓" | "◆"))
         .expect("这一行有状态灯");
-    // 灯后一格空，再是短词。
-    (buf[(x, y)].fg, buf[(x + 2, y)].fg)
+    // 短词在右边的状态列里。
+    let word = (x + 1..W * 5 / 8)
+        .find(|&x| matches!(buf[(x, y)].symbol(), "待" | "等"))
+        .expect("这一行有短词");
+    (buf[(x, y)].fg, buf[(word, y)].fg)
 }
 
 fn top(app: &mut App) -> String {

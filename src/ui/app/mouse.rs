@@ -61,12 +61,15 @@ impl App {
         {
             return Some(h);
         }
-        // 有动态的对话占两行：从第一行往下数到点的那一格。
+        // 有动态的对话占两行、组标题上面可能空一行：从第一行往下数到点的那一格。
         let heights = self.line_heights();
+        let grouped = !self.in_hits() && self.board.is_none();
         let mut top = 0;
         for (i, h) in heights.iter().enumerate().skip(offset) {
             if y < top + h {
-                return Some(i);
+                // 点在组标题上面空的那一行：不是哪一行。
+                let gap = grouped && self.gap_before(i) && y == top;
+                return (!gap).then_some(i);
             }
             top += h;
         }

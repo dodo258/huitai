@@ -1,5 +1,5 @@
-//! 顶栏印章和全局状态：印章颜色随标签、三家合计的「●N 在跑 ◆N 等你」（只算自己的对话）、慢闪、
-//! `!` / 单击跳到下一条等你回复的对话（跨家换标签）、窄终端的省略顺序，以及 `c` 复制的恢复命令。
+//! 顶栏的全局状态：三家合计的「◆N 待处理」（只算自己的对话）、慢闪、`!` / 单击跳到下一条等你回复的对话
+//! （跨家换标签）、窄终端的省略顺序，以及 `c` 复制的恢复命令。当前厂商实块见 `ui_ruled_bars`。
 
 mod ui_support;
 
@@ -52,26 +52,6 @@ fn cell_of(buf: &Buffer, sym: &str) -> (u16, u16) {
 }
 
 #[test]
-fn seal_takes_accent_of_current_tab() {
-    for theme in [Theme::DARK, Theme::LIGHT] {
-        let mut app = demo_app(Vendor::Claude);
-        for v in [Vendor::Claude, Vendor::Codex, Vendor::Pi, Vendor::Claude] {
-            while app.vendor != v {
-                app.key(key(KeyCode::Tab));
-            }
-            let buf = render_with(&mut app, W, H, &theme);
-            let seal = cell_of(&buf, "会");
-            assert_eq!(buf[seal].bg, theme.accent(v), "{v} 印章底色");
-            assert_eq!(buf[seal].fg, theme.bar, "{v} 印章字是顶栏底色");
-            // 印章是反白的一块：前后各留一格同色。
-            assert_eq!(buf[(seal.0 - 1, 0)].bg, theme.accent(v));
-            assert_eq!(buf[(seal.0 + 6, 0)].bg, theme.accent(v));
-            assert_eq!(buf[(seal.0 + 7, 0)].bg, theme.bar, "印章后面回到顶栏底色");
-        }
-    }
-}
-
-#[test]
 fn status_counts_own_conversations_across_vendors() {
     let mut app = demo_app(Vendor::Codex);
     // 在跑：c-shop-1、c-wt-1、x-api-1；等你：c-shop-2（刚做完）、c-blog-1、p-blog-1（刚做完）。
@@ -81,35 +61,25 @@ fn status_counts_own_conversations_across_vendors() {
     set_state(&mut app, "c-auto-2", SessionState::Waiting);
     set_state(&mut app, "c-auto-4", SessionState::Done);
     assert_eq!(app.global_counts(), (3, 3));
+    // 顶栏只写要处理的，在跑的看列表和底栏。
     let t = top(&mut app, W);
-    assert!(t.contains("◐3 在跑") && t.contains("◆3 待处理"), "{t}");
-    // 停在哪家都显示三家合计；pi 的额度写得长，120 列时状态的字让给别家短名。
+    assert!(t.contains("◆3 待处理") && !t.contains("在跑"), "{t}");
+    // 停在哪家都显示三家合计。
     app.key(key(KeyCode::Tab));
-    assert!(top(&mut app, 140).contains("◐3 在跑  ◆3 待处理"));
-    assert!(top(&mut app, W).contains("◐3 ◆3 "));
+    assert!(top(&mut app, 140).contains("◆3 待处理"));
 
-    // 状态颜色：在跑绿、等你黄，符号和数字是状态色，后面的字是次要色。
+    // 符号、数字、字都是等你黄。
     let buf = render(&mut app, 140, H);
-    let (run, wait) = (
-        Theme::DARK.state(SessionState::Running),
-        Theme::DARK.state(SessionState::Waiting),
-    );
-    let at = cell_of(&buf, "◐");
-    assert_eq!(buf[at].fg, run);
-    assert_eq!(buf[(at.0 + 1, at.1)].fg, run, "在跑的数字");
-    assert_eq!(buf[cell_of(&buf, "在")].fg, Theme::DARK.muted);
+    let wait = Theme::DARK.state(SessionState::Waiting);
     let at = cell_of(&buf, "◆");
     assert_eq!(buf[at].fg, wait);
     assert_eq!(buf[(at.0 + 1, at.1)].fg, wait, "待处理的数字");
-    assert_eq!(buf[cell_of(&buf, "待")].fg, Theme::DARK.muted);
+    assert_eq!(buf[cell_of(&buf, "待")].fg, wait);
 
-    // 只剩在跑的：只显示在跑；都没有就都不显示。
+    // 只剩在跑的：没有可处理的，也没有可点的地方。
     for id in ["c-shop-2", "c-blog-1", "p-blog-1"] {
         app.states.remove(&SessionId::from(id));
     }
-    let t = top(&mut app, W);
-    assert!(t.contains("◐3 在跑") && !t.contains('◆'), "{t}");
-    app.states.clear();
     let t = top(&mut app, W);
     assert!(!t.contains('◐') && !t.contains('◆'), "{t}");
     assert!(app.areas.status.is_empty(), "没有状态就没有可点的地方");
@@ -132,11 +102,7 @@ fn unseen_results_blink_slowly_unless_turned_off() {
     let buf = render(&mut app, W, H);
     let mark = cell_of(&buf, "◆");
     assert_eq!(buf[(mark.0 + 1, mark.1)].fg, bright, "数字不闪");
-    assert_eq!(
-        buf[cell_of(&buf, "待")].fg,
-        Theme::DARK.muted,
-        "「待处理」不闪"
-    );
+    assert_eq!(buf[cell_of(&buf, "待")].fg, bright, "「待处理」不闪");
     // 半拍内一直暗着（有在跑的对话时转圈照样换帧，所以这里不看返回值）。
     app.tick_blink(BLINK_HALF + Duration::from_millis(500));
     assert!(app.blink_dim, "半拍内一直暗着");
@@ -145,8 +111,10 @@ fn unseen_results_blink_slowly_unless_turned_off() {
     // 在跑的不闪。
     app.tick_blink(BLINK_HALF);
     let buf = render(&mut app, W, H);
+    let spinner = app.spinner().to_string();
+    let x = (0..W).find(|&x| buf[(x, H - 1)].symbol() == spinner);
     assert_eq!(
-        buf[cell_of(&buf, &app.spinner().to_string())].fg,
+        buf[(x.expect("底栏有后台在跑的转圈"), H - 1)].fg,
         Theme::DARK.state(SessionState::Running)
     );
 
@@ -260,25 +228,20 @@ fn clicking_status_jumps_like_bang() {
     assert_eq!(selected(&app), (Vendor::Pi, "p-blog-1".to_owned()));
 }
 
-/// 窄终端依次去掉：额度来源 → 第二个额度窗口 → 状态数字只留点 → 「额度」两字。
+/// 窄终端先去掉额度来源、再去掉第二个额度窗口；不到 80 列只剩当前这家、待处理的数和百分比。
 #[test]
 fn narrow_top_bar_drops_in_order() {
     let mut app = demo_app(Vendor::Claude);
     // 不到五家时的去掉顺序（五家以上先把别的家缩成标记，见 ui_tabs）。
     only_first_four(&mut app);
     // 每一样东西在多宽时最后一次出现（从宽到窄扫，去掉了就不再回来）。
-    let marks = [
-        ("来源", "状态栏"),
-        ("第二个窗口", "7 天"),
-        ("状态的字", "在跑"),
-        ("状态的数", "◐3"),
-        ("「额度」两字", "额度"),
-        ("额度条", "━"),
-    ];
-    let mut gone = [None; 6];
-    for w in (40..=160u16).rev() {
+    let marks = [("来源", "状态栏"), ("第二个窗口", "7d")];
+    let mut gone = [None; 2];
+    for w in (80..=160u16).rev() {
         let t = top(&mut app, w);
-        assert!(t.contains("会话台"), "印章一直在：{w} {t}");
+        for needle in ["会话台", "◆3 待处理", "5h ▮", "23%"] {
+            assert!(t.contains(needle), "{needle} 在 80 列以上一直有：{w} {t}");
+        }
         for (i, (name, needle)) in marks.iter().enumerate() {
             let shown = t.contains(needle);
             match gone[i] {
@@ -287,22 +250,17 @@ fn narrow_top_bar_drops_in_order() {
                 None => {}
             }
         }
-        // 只要有额度，状态的点就还在。
-        if t.contains('━') {
-            assert!(t.contains('◐') && t.contains('◆'), "{w}: {t}");
-        }
     }
-    let gone: Vec<u16> = gone
-        .iter()
-        .zip(marks)
-        .map(|(g, (name, _))| g.unwrap_or_else(|| panic!("{name} 一直没去掉")))
-        .collect();
+    let [source, second] = gone.map(|g| g.expect("一直没去掉"));
     assert!(
-        gone.windows(2).all(|p| p[0] > p[1]),
-        "去掉的顺序不对（各自去掉时的宽度）：{gone:?}"
+        source > second,
+        "来源先让：{source} 列、第二个窗口 {second} 列"
     );
-    // 120 列放得下两个窗口和完整状态，只省了来源。
-    assert!(gone[0] >= 120 && gone[1] < 120, "{gone:?}");
+    for w in 40..80 {
+        let t = top(&mut app, w);
+        assert!(t.starts_with(" ‹  ✻ Claude  › 1/4"), "{w}: {t}");
+        assert!(t.ends_with("◆3  23%"), "{w}: {t}");
+    }
 }
 
 #[test]
@@ -386,7 +344,10 @@ fn spinner_turns_only_while_something_runs() {
     assert!(app.tick_blink(SPIN_STEP));
     assert_eq!(app.spinner(), SPINNER[1]);
     let text = dump(&render(&mut app, W, H));
-    assert!(text.contains(&format!("{}3 在跑", SPINNER[1])), "{text}");
+    assert!(
+        text.contains(&format!("{} 后台 1 在跑", SPINNER[1])),
+        "{text}"
+    );
     // 什么都没在跑（自己的都停了，后台和别处的文件也早不写了）：停在第一帧，不再要求重画。
     app.states.clear();
     app.now += Duration::from_secs(24 * 3600);

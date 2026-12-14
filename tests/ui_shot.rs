@@ -25,6 +25,7 @@ use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor, Rgb};
+use huitai::ui::Theme;
 use huitai::ui::app::SPINNER;
 use test_dir::TestDir;
 
@@ -1459,6 +1460,7 @@ fn interrupted_left_behind(home: &Path) {
             .into_owned(),
         cwd: home.join(fake.project),
         started_at: now_secs() as u64 - 600,
+        interrupted_at: 0,
     };
     let records = [
         rec(uuid(0x201), Vendor::Codex, &CODEX[1]),
@@ -1500,13 +1502,94 @@ fn pct(v: &mut [Duration], p: usize) -> Duration {
     v[(v.len() - 1) * p / 100]
 }
 
-#[test]
-#[ignore = "截图和实测：.agentq/ui 调用，或手动跑"]
-fn real_terminal_screenshots() {
+/// 截图写到哪：`.agentq/ui` 给的 `SHOT_DIR`，手动跑时是 target/ui-shots。
+fn shot_dir() -> PathBuf {
     let out = std::env::var_os("SHOT_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/ui-shots"));
     fs::create_dir_all(&out).unwrap();
+    out
+}
+
+/// 列表那栏里写着 `needle` 的那一行（从 0 起）。预览标题行也写对话标题，在右半边，不算。
+fn list_row(text: &str, needle: &str) -> usize {
+    text.lines()
+        .position(|l| {
+            l.find(needle)
+                .is_some_and(|b| huitai::ui::text::width(&l[..b]) < 40)
+        })
+        .unwrap_or_else(|| panic!("列表里没有「{needle}」：\n{text}"))
+}
+
+/// 会话台主题色写成 HTML 里的样子（`#131316`）。
+fn hex(c: ratatui::style::Color) -> String {
+    match c {
+        ratatui::style::Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+        other => panic!("主题只用真彩色：{other:?}"),
+    }
+}
+
+/// 刻度线样式验收的四种尺寸（方案 docs/specs/2026-12-14-ui-ruled.md「测试和验收」）：深色 120×30、80×24、50×24，
+/// 浅色 120×30；最后切到 Codex 再截一张 120×30，看强调色整体跟着换。单独一个假家目录，不影响别的截图。
+#[test]
+#[ignore = "截图：.agentq/ui 调用，或手动跑"]
+fn ruled_style_sizes() {
+    let out = shot_dir();
+    let real_home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+    let home = TestDir::new_in(&real_home.join("Library/Caches"), "ruled").canonical();
+    let _daemon = StopDaemon(home.to_path_buf());
+    fake_home(&home);
+    let open = |light, cols, rows| {
+        let run = Run::start_sized(&home, light, cols, rows);
+        run.wait_for("购物车结算按钮点了没反应");
+        run.wait_for("23%");
+        if cols >= 80 {
+            run.wait_for("找到了");
+        }
+        run
+    };
+    for (cols, rows) in [(120, 30), (80, 24), (50, 24)] {
+        let run = open(false, cols, rows);
+        let text = run.text();
+        assert!(
+            text.contains("── 1  shop"),
+            "展开的组标题是刻度线：\n{text}"
+        );
+        if cols < 80 {
+            // 窄屏只有列表：不写预览，底栏 4 个键，时间缩写。
+            assert!(!text.contains("找到了"), "{text}");
+            let last = text.lines().nth(usize::from(rows) - 1).unwrap().trim_end();
+            assert!(
+                last.starts_with(" ⏎ ") && last.ends_with("    v 全文    / 搜索    ? 更多"),
+                "{last}"
+            );
+            let short = |l: &str| l.trim_end().ends_with(['分', '时', '天']);
+            assert!(text.lines().any(short), "{text}");
+        }
+        run.save(&out, &format!("ruled-dark-{cols}x{rows}"));
+        run.quit();
+    }
+    let run = open(true, 120, 30);
+    assert!(
+        run.html().contains(&hex(Theme::LIGHT.base)),
+        "浅色是中性浅灰底"
+    );
+    run.save(&out, "ruled-light-120x30");
+    run.quit();
+    // 切厂商会记进设置，放最后。
+    let run = open(false, 120, 30);
+    run.send(b"\tl");
+    run.wait_for("给订单列表接口补单元测试");
+    run.wait_for("7d ");
+    run.save(&out, "ruled-dark-120x30-codex");
+    run.quit();
+    println!("截图 HTML 写在 {}", out.display());
+}
+
+#[test]
+#[ignore = "截图和实测：.agentq/ui 调用，或手动跑"]
+fn real_terminal_screenshots() {
+    let out = shot_dir();
     // 假家目录不能放在临时目录或工作树里：那些路径会被归进「零散对话」「agentq 工作树」折叠组。
     let real_home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
     let home = TestDir::new_in(&real_home.join("Library/Caches"), "shot").canonical();
@@ -1517,7 +1600,7 @@ fn real_terminal_screenshots() {
 
     let run = Run::start(&home, false);
     run.wait_for("购物车结算按钮点了没反应");
-    run.wait_for("5 小时");
+    run.wait_for("5h ");
     run.wait_for("找到了");
     run.save(&out, "1-claude");
 
@@ -1538,11 +1621,11 @@ fn real_terminal_screenshots() {
 
     // Codex、pi 里没有启动目录（shop）的项目：项目组默认收起，先截收起的样子，再 l 展开第一组。
     run.send(b"\t");
-    run.wait_for("另有 1 条后台");
+    run.wait_for("▸ api");
     run.save(&out, "2a-codex-collapsed");
     run.send(b"l");
     run.wait_for("给订单列表接口补单元测试");
-    run.wait_for("7 天");
+    run.wait_for("7d ");
     run.save(&out, "2-codex");
     run.send(b"\tl");
     run.wait_for("首页加阅读时长");
@@ -1636,10 +1719,10 @@ fn real_terminal_screenshots() {
     run.press(b"\x1b");
     // 底栏随选中项换提示：项目组标题、停着的对话（在跑的那种见 7-live）。
     run.send(b"1k");
-    run.wait_for("⏎ 收起   n 新对话   m 新项目   e 改名");
+    run.wait_for("⏎ 收起    n 新对话    m 新项目    e 改名");
     run.save(&out, "13-bar-group");
     run.send(b"jj");
-    run.wait_for("⏎ 接着聊   v 看全文   e 改名   d 删除");
+    run.wait_for("⏎ 接着聊    v 看全文    e 改名    d 删除");
     run.save(&out, "14-bar-stopped");
     // 整段对话：下一条「结算页首屏加载慢」中间有工具调用，先截折叠的，t 展开再截一张，Esc 回列表。
     run.send(b"j");
@@ -1665,14 +1748,9 @@ fn real_terminal_screenshots() {
     assert!(md.contains("结算页首屏要 3 秒"), "{md}");
     assert!(md.contains("- 工具 "), "{md}");
     run.press(b"\x1b");
-    run.wait_for("⏎ 接着聊   v 看全文");
+    run.wait_for("⏎ 接着聊    v 看全文");
     // 右键菜单：在「结算页首屏加载慢」那一行上右键（SGR 鼠标序列，坐标从 1 起）。
-    let y = run
-        .text()
-        .lines()
-        .position(|l| l.contains("结算页首屏加载慢"))
-        .expect("列表里有这条")
-        + 1;
+    let y = list_row(&run.text(), "结算页首屏加载慢") + 1;
     run.send(format!("\x1b[<2;12;{y}M\x1b[<2;12;{y}m").as_bytes());
     run.wait_for("在当前窗口打开");
     run.wait_for("撞额度后到点自动继续");
@@ -1779,7 +1857,6 @@ fn real_terminal_screenshots() {
     let run = Run::start(&home, false);
     run.wait_for("此刻的画面");
     run.wait_for("Running…");
-    run.wait_for("5 在跑");
     fs::write(&go, "").unwrap();
     run.wait_for("◆2 待处理");
     // 等「刚停下」那一下整行高亮淡完再截，不然看着像选中了两行。
@@ -1820,29 +1897,20 @@ fn real_terminal_screenshots() {
     run.wait_for("shell · cargo test -p orders");
     run.save(&out, "16-board");
     // 选中在跑的那条 Codex：预览标题写跑了多久，消息上面是计划块。
-    let row = run
-        .text()
-        .lines()
-        .position(|l| l.contains("给订单列表接口补单元测试"))
-        .expect("汇总里有在跑的 Codex")
-        + 1;
+    let row = list_row(&run.text(), "给订单列表接口补单元测试") + 1;
     run.send(format!("\x1b[<0;12;{row}M\x1b[<0;12;{row}m").as_bytes());
     run.wait_for("计划 2/5");
     run.wait_for("在跑 · ");
     run.save(&out, "17-plan");
     run.send(b"\x1b");
     run.quit();
-    // 同一条在 18 行的矮窗口里：计划收成一行「计划 2/5 · ▸ 当前步骤」，下面多留几行给消息。
-    let run = Run::start_sized(&home, false, COLS, 18);
+    // 同一条在 16 行的矮窗口里：计划收成一行「计划 2/5 · ▸ 当前步骤」，下面多留几行给画面。
+    // （预览顶上不再有元信息行，18 行时画面还有 4 行，计划照样展开。）
+    let run = Run::start_sized(&home, false, COLS, 16);
     run.wait_for("此刻的画面");
     run.send(b"s");
     run.wait_for("待处理和在跑的 · 各家");
-    let row = run
-        .text()
-        .lines()
-        .position(|l| l.contains("给订单列表接口补单元测试"))
-        .expect("汇总里有在跑的 Codex")
-        + 1;
+    let row = list_row(&run.text(), "给订单列表接口补单元测试") + 1;
     run.send(format!("\x1b[<0;12;{row}M\x1b[<0;12;{row}m").as_bytes());
     run.wait_for("计划 2/5 · ▸");
     run.wait_for("在跑 · ");
@@ -2113,11 +2181,9 @@ fn hero_shot(daemon: &LiveHost, home: &Path, out: &Path, light: bool, name: &str
     run.wait_for(GEMINI_WORK[0].title);
     run.wait_for("正在跑测试");
     run.wait_for("1 别处");
-    // 等响铃的两条还没出声时也算在跑。
-    run.wait_for("5 在跑");
+    // 「正在跑测试」是在跑那条的动态：托管的几条状态是守护进程一次报上来的，这时响铃的两条也已经算在跑。
     // 两条一起响铃停下（没人看着，算刚做完），再像在标签页里看过一眼那样连上又断开 blog 那条：它变成等你回复。
     fs::write(go, "").unwrap();
-    run.wait_for("3 在跑");
     run.wait_for("◆2 待处理");
     daemon.peek(home, uuid(0x600));
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -2191,7 +2257,7 @@ fn late_color_reply_stays_on_list() {
         let run = Run::start_with(&home, colors, reply, COLS, ROWS);
         let t0 = Instant::now();
         run.wait_for("购物车结算按钮点了没反应");
-        run.wait_for("5 小时");
+        run.wait_for("5h ");
         if let Reply::After(d) = reply {
             // 等晚到的回答进来、处理完。
             thread::sleep((d + Duration::from_millis(500)).saturating_sub(t0.elapsed()));
@@ -2202,7 +2268,8 @@ fn late_color_reply_stays_on_list() {
 
     let run = open(phone, Reply::Now);
     let baseline = calm(run.text());
-    assert!(run.html().contains("#17181c"), "深色底的终端该是深色主题");
+    let (dark, light_base) = (hex(Theme::DARK.base), hex(Theme::LIGHT.base));
+    assert!(run.html().contains(&dark), "深色底的终端该是深色主题");
     run.quit();
     let config_before = fs::read(&config).ok();
 
@@ -2219,7 +2286,7 @@ fn late_color_reply_stays_on_list() {
         );
         assert_eq!(text, baseline, "{reply:?}：画面和马上作答时不一样");
         if matches!(reply, Reply::After(d) if d < Duration::from_secs(1)) {
-            assert!(run.html().contains("#17181c"), "{reply:?}：该是深色主题");
+            assert!(run.html().contains(&dark), "{reply:?}：该是深色主题");
         }
         run.quit();
         assert_eq!(
@@ -2237,7 +2304,7 @@ fn late_color_reply_stays_on_list() {
             "{reply:?}：进了搜索页：\n{text}"
         );
         assert!(
-            run.html().contains("#f4f4f2"),
+            run.html().contains(&light_base),
             "{reply:?}：浅色底的终端该是浅色主题"
         );
         run.quit();

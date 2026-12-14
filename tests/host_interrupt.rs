@@ -110,6 +110,8 @@ fn kill9_then_restart_marks_running_conversations_interrupted() {
     assert_eq!(list[1].vendor, Vendor::Codex);
     assert_eq!(list[1].cwd, &*home.home);
     assert!(list[0].started_at > 0);
+    // 记下了被中断的时刻（会话台拿它判断之后有没有在别处接着做过）。
+    assert!(list.iter().all(|r| r.interrupted_at >= list[0].started_at));
     // 新守护进程里没有在跑的对话，running.json 已清空。
     assert!(!host::interrupt::running_path(&home.data).exists());
 
@@ -159,6 +161,7 @@ fn reopened_interrupted_conversation_that_dies_at_once_stays_interrupted() {
         project: "proj".to_owned(),
         cwd: dir.to_path_buf(),
         started_at: 1,
+        interrupted_at: 0,
     };
     let left: interrupt::Records = ["dies", "works"]
         .into_iter()
@@ -195,4 +198,28 @@ fn reopened_interrupted_conversation_that_dies_at_once_stays_interrupted() {
         }
     }
     assert_eq!(list(), [SessionId::from("dies")]);
+}
+
+/// 旧版守护进程写的 `interrupted.json` 没有 `interrupted_at`：新守护进程照常起来，补上时刻（文件修改时间）。
+#[test]
+fn old_interrupted_file_without_time_still_starts_and_gets_a_time() {
+    let dir = TestDir::short("int-old");
+    std::fs::write(
+        interrupt::interrupted_path(&dir),
+        format!(
+            r#"[{{"id":"old","vendor":"claude","project":"proj","cwd":"{}","started_at":1}}]"#,
+            dir.display()
+        ),
+    )
+    .unwrap();
+    let daemon = Daemon::bind(&dir).unwrap();
+    let handle = daemon.handle();
+    std::thread::spawn(move || daemon.run());
+    let host = TestHost { dir, handle };
+    let list = match host.request(&Request::Interrupted) {
+        Response::Interrupted(l) => l,
+        other => panic!("Interrupted 应答不对：{other:?}"),
+    };
+    assert_eq!(ids(&list), ["old"]);
+    assert!(list[0].interrupted_at > 0, "{list:?}");
 }

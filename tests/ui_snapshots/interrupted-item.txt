@@ -1,13 +1,12 @@
-  会话台  ◐3 在跑  ◆3 待处理   Claude │ ◎ Codex │ pi │ Hermes │ Kimi │ Gemini │ OpenCode │ Antigravity     额度 7 天 9%
-    项目                                              状态  对话      最近    对话预览
-  ▾ 被中断  R 全部接着做                                       1
-▎     把 SQL 查询改成参数化  api                         ○        5 小时前    把 SQL 查询改成参数化
-                                                                              ~/projects/api
-1 ▸ api                                                ◐ 1     1  8 分钟前    最近活跃 5 小时前 · ○ 已停
-2 ▸ ledger-cli                                                 1      昨天    被中断 · ⏎ 只打开 · R 全部接着做 · x 移…
+ 会话台 Claude  ◎ Codex  pi Hermes Kimi Gemini OpenCode Antigravity   ◆3 待处理    7d ▮╍╍╍╍╍╍╍╍╍ 9%  rollout · 2 分钟前
 
-                                                                              你  10 分钟前
-                                                                              给订单列表接口补单元测试，覆盖空列表和分
+    项目                                                  状态        最近    把 SQL 查询改成参数化
+                                                                              ~/projects/api
+ ── ‖  被中断 ─────────────────────────────────────────── ⇧R 全部接着做 ──    ○ 已停
+▌    ○  api           把 SQL 查询改成参数化                       5 小时前    被中断 · ⏎ 只打开 · R 全部接着做 · x 移…
+
+ 1  ▸ api  1 条                                           ◐ 1     8 分钟前    你  10 分钟前
+ 2  ▸ ledger-cli  1 条                                                昨天    给订单列表接口补单元测试，覆盖空列表和分
                                                                               页边界
 
                                                                               Codex  8 分钟前
@@ -27,4 +26,5 @@
 
 
 
- ⏎ 接着聊   v 看全文   e 改名   d 删除   ? 全部按键                                                路径：~/projects/api
+
+ ⏎ 接着聊    v 看全文    e 改名    d 删除    ? 全部按键                                            路径：~/projects/api
