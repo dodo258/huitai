@@ -90,7 +90,10 @@ fn only_the_current_tab_is_a_block() {
     let buf = render(&mut app, W, H);
     let t = Theme::DARK;
     let line = top(&mut app);
-    assert!(line.contains("✻ Claude  ◎ Codex  π pi ☤ Hermes"), "{line}");
+    assert!(
+        line.contains("✻ Claude   ◎ Codex   π pi  ☤ Hermes"),
+        "{line}"
+    );
     for (v, r) in app.areas.tabs.clone() {
         if v == Vendor::Codex {
             let c = &buf[(r.x + 1, r.y)];
@@ -115,12 +118,12 @@ fn very_narrow_terminal_shrinks_other_tabs_to_marks() {
         text.lines().next().unwrap_or_default().to_owned()
     };
     let line = first(&mut app, 80);
-    assert!(line.contains("✻  ◎ Codex  π ☤ K"), "{line}");
+    assert!(line.contains("✻   ◎ Codex   π  ☤  K"), "{line}");
     let shown: Vec<Vendor> = app.areas.tabs.iter().map(|(v, _)| *v).collect();
     assert_eq!(shown, app.shown);
     // 不到 80 列只写当前这家。
     let line = first(&mut app, 40);
     assert!(line.contains("‹  ◎ Codex  › 2/8"), "{line}");
     // 宽的时候照旧写全名。
-    assert!(first(&mut app, 240).contains("✻ Claude  ◎ Codex  π pi ☤ Hermes"));
+    assert!(first(&mut app, 240).contains("✻ Claude   ◎ Codex   π pi  ☤ Hermes"));
 }

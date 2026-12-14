@@ -228,10 +228,24 @@ fn group_summary(
             fg(t.faint),
         )));
     }
-    let mut meta = format!("{} 条对话", g.items.len());
-    if let Some(n) = newest(app, g) {
-        meta.push_str(&format!(" · 最近 {}", ago(n, app.now)));
-    }
+    let meta = if g.key == GroupKey::Stale {
+        // 分区标题自己没有对话，数下面那些项目组的。
+        let l = app.list();
+        let under: Vec<_> = l.groups.iter().filter(|s| s.stale).collect();
+        let total: usize = under.iter().map(|s| s.items.len()).sum();
+        let last = under.iter().filter_map(|s| newest(app, s)).max();
+        let mut m = format!("{} 个项目 · {total} 条对话", under.len());
+        if let Some(n) = last {
+            m.push_str(&format!(" · 最近 {}", ago(n, app.now)));
+        }
+        m
+    } else {
+        let mut m = format!("{} 条对话", g.items.len());
+        if let Some(n) = newest(app, g) {
+            m.push_str(&format!(" · 最近 {}", ago(n, app.now)));
+        }
+        m
+    };
     lines.push(Line::from(sp(meta, fg(t.faint))));
     if let Some(bg) = background_notes(app, g) {
         lines.push(Line::from(clip(

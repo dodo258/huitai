@@ -451,7 +451,7 @@ fn same_name_projects_show_path_and_preview_shows_full_path() {
     let top = row_text(&render(&mut app, W, H), 0);
     // 八家同屏：当前这家写全名，别的家写短名。
     assert!(
-        top.contains("会话台") && top.contains("✻ Claude  Codex pi Hermes Kimi"),
+        top.contains("会话台") && top.contains("✻ Claude   Codex  pi  Hermes  Kimi"),
         "{top}"
     );
     assert!(top.contains("5h") && top.contains("23%"));
@@ -554,7 +554,7 @@ fn cli_update_mark_after_the_tab() {
 
     app.cli_updates.insert(Vendor::Codex, "0.172.0".to_owned());
     let short = top(&mut app, W);
-    assert!(short.contains(" Codex↑ pi "), "写短名的标签带着：{short}");
+    assert!(short.contains(" Codex↑  pi "), "写短名的标签带着：{short}");
     let compact = top(&mut app, 80);
     assert!(compact.contains("◎↑"), "缩成标记的标签也带着：{compact}");
     assert!(!compact.contains("Claude↑"), "{compact}");
@@ -578,7 +578,7 @@ fn cli_update_mark_after_the_tab() {
 fn other_tabs_keep_short_names_before_turning_into_marks() {
     let mut app = demo_app(Vendor::Claude);
     let top = |app: &mut App, w| row_text(&render(app, w, H), 0);
-    let names = "✻ Claude  Codex pi Hermes Kimi Gemini OpenCode Antigravity";
+    let names = "✻ Claude   Codex  pi  Hermes  Kimi  Gemini  OpenCode  Antigravity";
     for w in [132, 150] {
         let t = top(&mut app, w);
         assert!(
@@ -591,12 +591,12 @@ fn other_tabs_keep_short_names_before_turning_into_marks() {
         t.contains(names) && t.contains("◆3 待处理") && t.ends_with("5h ▮▮╍╍╍╍╍╍╍╍ 23%"),
         "第二个窗口先让给名字：{t}"
     );
-    let t = top(&mut app, 90);
+    let t = top(&mut app, 97);
     assert!(
         t.contains(names) && t.ends_with("◆3 待处理    5h 23%"),
         "刻度条再让，状态的字留着：{t}"
     );
-    let t = top(&mut app, 80);
+    let t = top(&mut app, 87);
     assert!(
         t.contains(names) && t.ends_with("◆3  5h 23%"),
         "再让状态的字：{t}"
@@ -604,10 +604,13 @@ fn other_tabs_keep_short_names_before_turning_into_marks() {
     // 再多一个「别处」的数就放不下短名了，别家缩成标记。
     app.open_elsewhere.insert(SessionId::from("c-api-1"));
     let narrow = top(&mut app, 80);
-    assert!(narrow.contains("✻ Claude  ◎ π ☤ K"), "{narrow}");
+    assert!(narrow.contains("✻ Claude   ◎  π  ☤  K"), "{narrow}");
     // 全名放得下就照旧写全名。
     let wide = top(&mut app, 240);
-    assert!(wide.contains("◎ Codex π pi ☤ Hermes K Kimi Code"), "{wide}");
+    assert!(
+        wide.contains("◎ Codex  π pi  ☤ Hermes  K Kimi Code"),
+        "{wide}"
+    );
 }
 
 /// 待处理、别处两段合计都有，右边又有额度：132 列、120 列每一家的页面上，别家都写短名，

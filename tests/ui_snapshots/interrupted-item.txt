@@ -1,4 +1,4 @@
- 会话台 Claude  ◎ Codex  pi Hermes Kimi Gemini OpenCode Antigravity   ◆3 待处理    7d ▮╍╍╍╍╍╍╍╍╍ 9%  rollout · 2 分钟前
+ 会话台 Claude   ◎ Codex   pi  Hermes  Kimi  Gemini  OpenCode  Antigravity                ◆3 待处理    7d ▮╍╍╍╍╍╍╍╍╍ 9%
 
     项目                                                  状态        最近    把 SQL 查询改成参数化
                                                                               ~/projects/api

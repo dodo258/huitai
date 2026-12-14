@@ -1,4 +1,4 @@
- 会话台  ✻ Claude  Codex pi Hermes Kimi Gemini OpenCode Antigravity  ◆2 待处理    5h ▮▮╍╍╍╍╍╍╍╍ 23%   7d ▮▮▮▮╍╍╍╍╍╍ 41%
+ 会话台  ✻ Claude   Codex  pi  Hermes  Kimi  Gemini  OpenCode  Antigravity               ◆2 待处理    5h ▮▮╍╍╍╍╍╍╍╍ 23%
 
     项目                                                 状态         最近    购物车结算按钮点了没反应
                                                                               ~/projects/shop · fix/checkout

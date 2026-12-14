@@ -356,7 +356,7 @@ fn pi_balance_bars_give_way_to_tab_names() {
         let text = dump(&render(&mut app, w, H));
         let top = text.lines().next().unwrap();
         assert!(
-            top.contains("Claude Codex  π pi  Hermes Kimi Gemini OpenCode Antigravity"),
+            top.contains("Claude  Codex   π pi   Hermes  Kimi  Gemini  OpenCode  Antigravity"),
             "{w} 列：{top}"
         );
         assert!(

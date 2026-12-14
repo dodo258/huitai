@@ -109,6 +109,12 @@ fn stale_projects_fold_under_their_own_section() {
     {
         app.key(key(KeyCode::Down));
     }
+    // 分区标题自己没有对话：右边概览数下面那些项目的，不写「0 条对话」。
+    let text = dump(&render(&mut app, W, H));
+    assert!(
+        text.contains("2 个项目 · 2 条对话 · 最近 1 个月前") && !text.contains("0 条对话"),
+        "{text}"
+    );
     app.key(key(KeyCode::Enter));
     let heads = visible_headers(&app);
     assert!(heads.contains(&project("/Users/demo/projects/resume")));

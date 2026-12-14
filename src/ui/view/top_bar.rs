@@ -400,12 +400,12 @@ fn wide_bar(buf: &mut Buffer, area: Rect, app: &mut App, t: &Theme) {
     };
     // 别家的「↑」跟在标签后面；当前这家的已经在实块里。
     let mark_w = |v: Vendor| usize::from(v != app.vendor && cli_new(app, v)) * width(CLI_NEW_MARK);
-    // 标签之间空一格。
+    // 标签之间空 TAB_GAP 格（第一个和「会话台」之间空一格）。
     let tabs_width = |tabs: &[(Vendor, String)]| {
         tabs.iter()
             .map(|(v, l)| width(l) + mark_w(*v))
             .sum::<usize>()
-            + tabs.len().saturating_sub(1)
+            + tabs.len().saturating_sub(1) * TAB_GAP
     };
     let form_w = [TabForm::Full, TabForm::Short, TabForm::Marks].map(|f| tabs_width(&tabs_of(f)));
     let left_w = |form: TabForm| 1 + width(TITLE) + 1 + form_w[form as usize];
@@ -428,12 +428,13 @@ fn wide_bar(buf: &mut Buffer, area: Rect, app: &mut App, t: &Theme) {
 
     let mut x = area.x + 1;
     put(buf, area, &mut x, TITLE, bold(t.title));
-    for ((v, label), mark) in tabs.into_iter().zip(marks) {
+    for (i, ((v, label), mark)) in tabs.into_iter().zip(marks).enumerate() {
+        let gap = if i == 0 { 1 } else { TAB_GAP as u16 };
         let w = width(&label) + mark;
-        if usize::from(x) + 1 + w > usize::from(area.right()) {
+        if usize::from(x + gap) + w > usize::from(area.right()) {
             break;
         }
-        x += 1;
+        x += gap;
         let style = if v == app.vendor {
             block_style(app, t)
         } else {
@@ -447,6 +448,9 @@ fn wide_bar(buf: &mut Buffer, area: Rect, app: &mut App, t: &Theme) {
     }
     put_right(buf, area, app, right);
 }
+
+/// 厂商标签之间空几格：别家只写短名时一格会连成一串（「Codex pi Kimi」）。
+const TAB_GAP: usize = 2;
 
 /// 那家 CLI 有新版时标签后的标记。
 pub const CLI_NEW_MARK: &str = "↑";

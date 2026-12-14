@@ -90,7 +90,7 @@ fn current_vendor_is_an_accent_block() {
             assert_eq!(buf[(r.x + 1, 0)].fg, theme.on_accent());
             assert!(buf[(r.x + 1, 0)].modifier.contains(Modifier::BOLD));
             assert_eq!(buf[(r.right(), 0)].bg, theme.bar, "块后面回到顶栏底色");
-            // 别的家不垫底色、次要色，标签之间空一格、不画竖线。
+            // 别的家不垫底色、次要色，标签之间空两格、不画竖线。
             for (other, r) in app.areas.tabs.clone() {
                 if other != v {
                     assert_eq!(buf[(r.x, 0)].bg, theme.bar, "{other}");
@@ -98,7 +98,7 @@ fn current_vendor_is_an_accent_block() {
                 }
             }
             let tabs = &app.areas.tabs;
-            assert!(tabs.windows(2).all(|p| p[1].1.x == p[0].1.right() + 1));
+            assert!(tabs.windows(2).all(|p| p[1].1.x == p[0].1.right() + 2));
             assert!(!line(&buf, 0).contains('│'));
             // 「会话台」是标题色加粗，不垫底色。
             let x = x_of(&buf, 0, "会");
