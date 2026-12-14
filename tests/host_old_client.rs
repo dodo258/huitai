@@ -146,6 +146,7 @@ fn record(id: &str, vendor: Vendor) -> RunRecord {
         cwd: PathBuf::from("/tmp"),
         started_at: 1,
         interrupted_at: 0,
+        idle: false,
     }
 }
 

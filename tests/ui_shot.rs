@@ -1461,6 +1461,7 @@ fn interrupted_left_behind(home: &Path) {
         cwd: home.join(fake.project),
         started_at: now_secs() as u64 - 600,
         interrupted_at: 0,
+        idle: false,
     };
     let records = [
         rec(uuid(0x201), Vendor::Codex, &CODEX[1]),

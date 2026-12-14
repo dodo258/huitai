@@ -2629,6 +2629,7 @@ mod tests {
             cwd: PathBuf::from(cwd),
             started_at: 1_000_000,
             interrupted_at: 0,
+            idle: false,
         }
     }
 
@@ -2674,6 +2675,7 @@ mod tests {
             .into_iter()
             .map(|id| RunRecord {
                 interrupted_at: t0,
+                idle: false,
                 ..record(id, Vendor::Codex, "/p/shop")
             })
             .collect();
@@ -2703,6 +2705,7 @@ mod tests {
             .iter()
             .map(|r| RunRecord {
                 interrupted_at: 0,
+                idle: false,
                 ..r.clone()
             })
             .collect();
@@ -3472,6 +3475,7 @@ mod tests {
             cwd: dir.to_path_buf(),
             started_at: 1,
             interrupted_at: 0,
+            idle: false,
         };
         let records = host::interrupt::Records::from([(rec.id.clone(), rec.clone())]);
         host::interrupt::save(&host::interrupt::running_path(&dir), &records).unwrap();

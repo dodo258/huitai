@@ -151,6 +151,47 @@ fn kill9_then_restart_marks_running_conversations_interrupted() {
     assert!(interrupted(&home).is_empty());
 }
 
+/// 守护进程没了时停着等你的对话（这一轮做完响了铃）没有活做到一半，不列进被中断；还在跑的照列。
+#[test]
+fn kill9_does_not_mark_conversations_waiting_for_you_as_interrupted() {
+    let mut home = Home::new("int-idle");
+    home.ensure_daemon();
+    let busy = spawn(
+        &home,
+        "a-busy",
+        Vendor::Claude,
+        "printf ready; while :; do printf .; sleep 0.2; done",
+    );
+    let idle = spawn(
+        &home,
+        "b-idle",
+        Vendor::Claude,
+        "printf 'ready\\a'; while :; do sleep 1; done",
+    );
+    for id in [&busy, &idle] {
+        start(&home, id);
+    }
+    // 响铃之后状态灯变了，running.json 里记下它停着。
+    let path = host::interrupt::running_path(&home.data);
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let on_disk = host::interrupt::load(&path).unwrap();
+        if on_disk.get(&idle).is_some_and(|r| r.idle) {
+            assert!(!on_disk[&busy].idle);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "running.json 没记下停着：{on_disk:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    home.kill_daemon_hard();
+    home.ensure_daemon();
+    assert_eq!(ids(&interrupted(&home)), ["a-busy"]);
+}
+
 #[test]
 fn reopened_interrupted_conversation_that_dies_at_once_stays_interrupted() {
     // 上一个守护进程断电时留下两条在跑记录，这一个启动时认成被中断（进程内起，不用真的 kill -9）。
@@ -162,6 +203,7 @@ fn reopened_interrupted_conversation_that_dies_at_once_stays_interrupted() {
         cwd: dir.to_path_buf(),
         started_at: 1,
         interrupted_at: 0,
+        idle: false,
     };
     let left: interrupt::Records = ["dies", "works"]
         .into_iter()

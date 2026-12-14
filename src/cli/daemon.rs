@@ -86,6 +86,16 @@ pub fn run(dir: &Path) -> io::Result<()> {
         Err(e) if e.kind() == ErrorKind::AddrInUse => return Ok(()),
         Err(e) => return Err(e),
     };
+    // 日志不带时间：起来时记一笔，守护进程意外没了能从下一次启动的时刻往回找。
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    eprintln!(
+        "huitai daemon: {} 启动（pid {}，{}）",
+        crate::host::version::local_minute(now).unwrap_or_default(),
+        std::process::id(),
+        env!("CARGO_PKG_VERSION")
+    );
     let switches = Switches::from_env(|k| std::env::var(k).ok());
     let handle = daemon.handle();
 

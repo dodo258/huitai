@@ -337,6 +337,7 @@ impl DaemonHandle {
             return;
         }
         st.status = Some(status);
+        self.0.record_idle(id, status != SessionState::Running);
         let prefix = hosted.prefix(st.status);
         let State {
             run,
@@ -980,6 +981,7 @@ impl Shared {
             cwd: spec.cwd.clone(),
             started_at,
             interrupted_at: 0,
+            idle: false,
         };
         let mut running = lock(&self.running);
         running.insert(spec.id.clone(), record);
@@ -1000,6 +1002,19 @@ impl Shared {
         log_err(interrupt::save(
             &interrupt::interrupted_path(&self.dir),
             &interrupted,
+        ));
+    }
+
+    /// 状态灯变了：`running.json` 里记下它是不是停着等你（守护进程这时没了，停着的不算被中断）。
+    fn record_idle(&self, id: &SessionId, idle: bool) {
+        let mut running = lock(&self.running);
+        let Some(r) = running.get_mut(id).filter(|r| r.idle != idle) else {
+            return;
+        };
+        r.idle = idle;
+        log_err(interrupt::save(
+            &interrupt::running_path(&self.dir),
+            &running,
         ));
     }
 

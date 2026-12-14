@@ -75,7 +75,7 @@ pub fn save(path: &Path, records: &Records) -> io::Result<()> {
 }
 
 /// 守护进程启动时调用（必须已拿到锁）：上一个守护进程留在 `running.json` 里的条目并进「被中断」，
-/// 清空 `running.json`，返回全部被中断的对话。`running.json` 坏了就当它是空的（记日志），不挡守护进程启动。
+/// 清空 `running.json`，返回全部被中断的对话（停着等你的不算，见 `RunRecord::idle`）。`running.json` 坏了就当它是空的（记日志），不挡守护进程启动。
 /// 新转进来的记下此刻为被中断时刻（`interrupted_at`）；旧版写的、没有这个时刻的，用 `interrupted.json`
 /// 的修改时间补上（读不到用此刻，偏晚、宁可少判「别处接着做过」），补过就存回去。
 pub fn take_over(dir: &Path) -> io::Result<Records> {
@@ -100,13 +100,25 @@ pub fn take_over(dir: &Path) -> io::Result<Records> {
             changed = true;
         }
     }
+    let (mut idle, mut busy) = (0, 0);
     for (id, mut r) in left {
+        // 停着等你的没有活做到一半：不列进被中断，对话照常在列表里。
+        if r.idle {
+            idle += 1;
+            continue;
+        }
+        busy += 1;
         r.interrupted_at = now;
         interrupted.insert(id, r);
         changed = true;
     }
     if changed {
         save(&path, &interrupted)?;
+    }
+    if busy + idle > 0 {
+        eprintln!(
+            "huitai daemon: 上一个守护进程没收尾：{busy} 条在跑的记成被中断，{idle} 条停着等你的不算"
+        );
     }
     save(&running, &Records::new())?;
     Ok(interrupted)
@@ -135,6 +147,7 @@ mod tests {
             cwd: PathBuf::from("/p/shop"),
             started_at: at,
             interrupted_at: 0,
+            idle: false,
         }
     }
 

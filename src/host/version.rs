@@ -77,7 +77,7 @@ impl Build {
 }
 
 /// Unix 秒 → 本地时间 `MM-DD HH:MM`；0 或转不了返回 `None`。
-fn local_minute(secs: u64) -> Option<String> {
+pub fn local_minute(secs: u64) -> Option<String> {
     if secs == 0 {
         return None;
     }
