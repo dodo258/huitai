@@ -364,6 +364,11 @@ fn antigravity_curl_and_cask() {
     assert_eq!(feed_for(&i, "aarch64"), Some(Feed::Agy("darwin_arm64")));
     assert_eq!(feed_for(&i, "x86_64"), Some(Feed::Agy("darwin_amd64")));
     assert_eq!(plan(&i, None).how, How::SelfUpdates);
+    assert_eq!(
+        plan(&i, None).command.as_deref(),
+        Some("agy update"),
+        "安装脚本遇到已装的会拒绝，不能拿来升级"
+    );
 
     let real = t.program(
         "brew/Caskroom/antigravity-cli/1.5.14,5302690847260672/agy",

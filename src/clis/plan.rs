@@ -104,10 +104,8 @@ fn command(install: &Install, latest: Option<&str>) -> (Option<String>, bool) {
                 Some(1) => (cmd("opencode upgrade"), false),
                 _ => (cmd("curl -fsSL https://opencode.ai/install | bash"), false),
             },
-            Vendor::Antigravity => (
-                cmd("curl -fsSL https://antigravity.google/cli/install.sh | bash"),
-                true,
-            ),
+            // 安装脚本遇到已装的 agy 直接拒绝（“delete the binary first”），升级要走它自己的 `agy update`。
+            Vendor::Antigravity => (cmd("agy update"), true),
             _ => (None, false),
         },
     }
