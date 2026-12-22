@@ -11,7 +11,7 @@ permissions:
 jobs:
   check:
     runs-on: macos-26-intel
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain
@@ -21,7 +21,11 @@ jobs:
         run: cargo fmt --check
       - name: clippy
         run: cargo clippy --all-targets --locked -- -D warnings
+      - name: build tests
+        run: cargo test --locked --no-run
       - name: test
+        # 比整个任务的上限短：超时只算这一步失败，日志留得下来（任务超时被取消时 GitHub 不留日志）。
+        timeout-minutes: 25
         env:
           HUITAI_NO_UPDATE_CHECK: "1"
         run: cargo test --locked
